@@ -1103,7 +1103,8 @@ io.on('connection', (socket) => {
     sala.imagenes = !!permitir;
     guardarAjustesSala(sala);
     emitirSalasATodos();
-    io.to(sala.id).emit('sistema', { texto: sala.imagenes ? `📷 Se han permitido las fotos en la sala "${sala.nombre}".` : `📷 Ya no se permiten fotos en la sala "${sala.nombre}".` });
+    // En silencio: solo el staff recibe la confirmacion; en la sala nadie recibe ningun aviso
+    [adminSocketId, ...moderadores].filter(Boolean).forEach(id => io.to(id).emit('sistema', { texto: sala.imagenes ? `📷 Fotos permitidas en "${sala.nombre}"` : `📷 Fotos desactivadas en "${sala.nombre}"` }));
   });
 
   // ---- Fijar / desfijar una sala (solo staff). Una sala fija no se borra aunque quede vacia ----
