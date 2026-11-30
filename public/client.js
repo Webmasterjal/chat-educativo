@@ -72,7 +72,7 @@ function dialogo(op) {
     dlgCancel.textContent = op.cancelar || 'Cancelar';
     dlgCancel.classList.toggle('oculto', !op.cancelar);
     dlgFondo.classList.remove('oculto');
-    (conInput ? dlgInput : dlgOk).focus();
+    (conInput ? dlgInput : (op.enfocarCancelar && op.cancelar ? dlgCancel : dlgOk)).focus();
 
     const cerrar = (valor) => {
       dlgFondo.classList.add('oculto');
@@ -1375,6 +1375,20 @@ socket.on('connect', () => bannerConexion.classList.add('oculto'));
 setTimeout(() => {
   if (!socket.connected) estadoConexion.textContent = 'El servidor estaba dormido y se está despertando. Puede tardar hasta un minuto…';
 }, 7000);
+
+// ---- Sala sin uso: el servidor pregunta al creador si quiere cerrarla ----
+const avisoInactivaAbierto = {};
+socket.on('salaInactiva', async ({ salaId, nombre }) => {
+  if (avisoInactivaAbierto[salaId]) return;
+  avisoInactivaAbierto[salaId] = true;
+  const cerrar = await dialogo({
+    titulo: '💤 Sala sin actividad',
+    texto: `Llevas un rato solo en «${nombre}» y nadie ha escrito. ¿Quieres salir y cerrar esta sala?`,
+    aceptar: 'Cerrar sala', cancelar: 'Seguir aquí', peligro: true, enfocarCancelar: true
+  });
+  delete avisoInactivaAbierto[salaId];
+  if (cerrar === true) socket.emit('eliminarSala', { salaId });
+});
 
 // ---- Prueba de envío de correos (solo administrador) ----
 document.getElementById('btnProbarCorreo').addEventListener('click', async () => {

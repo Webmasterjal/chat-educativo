@@ -98,6 +98,7 @@ const MAX_IMAGENES_RETENIDAS = 40;    // tope para no llenar la memoria del serv
 const MAX_RECIENTES_POR_SALA = 100;
 const REACCIONES_PERMITIDAS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 function recordarMensaje(sala, msg) {
+  sala.ultimaActividad = Date.now();
   if (!sala.recientes) sala.recientes = [];
   sala.recientes.push({ id: msg.id, nick: msg.nick, tipo: msg.tipo, texto: msg.tipo === 'imagen' ? '' : msg.texto, reacciones: new Map() });
   if (sala.recientes.length > MAX_RECIENTES_POR_SALA) sala.recientes.shift();
@@ -391,6 +392,7 @@ function usuariosDeSala(sala) {
 
 // Une al socket a una sala (idempotente). "auto" = entrada automatica: el cliente no cambia de pestana.
 function unirseASala(socket, sala, auto) {
+  if (!esModOAdmin(socket.id)) sala.ultimaActividad = Date.now(); // que entre una persona real cuenta como actividad
   socket.join(sala.id);
   sala.usuarios.add(socket.id);
   socket.data.salasUnidas.add(sala.id);
@@ -466,9 +468,25 @@ function salirDeStaff(socket) {
   socket.data.salasUnidas.delete('staff');
 }
 
+// ---- Salas sin uso ----
+// Si el creador esta solo (el staff no cuenta) y nadie escribe en 15 min, se le pregunta si quiere cerrar la sala.
+// Si dice "seguir", no se le vuelve a preguntar hasta pasados 30 min. Si no hay NINGUNA persona real en 24 h, se borra sola.
+// (Los valores se pueden cambiar con las variables de Render SALA_AVISO_MS, SALA_REPREGUNTA_MS y SALA_VACIA_MS, en milisegundos; solo para pruebas.)
+const SALA_AVISO_INACTIVA_MS = Number(process.env.SALA_AVISO_MS) || 15 * 60 * 1000;
+const SALA_REPREGUNTA_MS = Number(process.env.SALA_REPREGUNTA_MS) || 30 * 60 * 1000;
+const SALA_VACIA_BORRADO_MS = Number(process.env.SALA_VACIA_MS) || 24 * 60 * 60 * 1000;
+const SALA_REVISION_MS = Math.min(60 * 1000, Math.max(200, Math.floor(SALA_AVISO_INACTIVA_MS / 3)));
+
+// Personas "reales" de una sala: sin contar al administrador ni a los moderadores (que entran en todas las salas)
+function personasRealesEn(sala) {
+  let n = 0;
+  sala.usuarios.forEach(id => { if (!esModOAdmin(id)) n++; });
+  return n;
+}
+
 function marcarEstadoVacio(sala) {
   if (sala.permanente) { sala.vacioDesde = null; return; }
-  if (sala.usuarios.size === 0) {
+  if (personasRealesEn(sala) === 0) {
     if (!sala.vacioDesde) sala.vacioDesde = Date.now();
   } else {
     sala.vacioDesde = null;
@@ -1079,7 +1097,7 @@ io.on('connection', (socket) => {
       return;
     }
     const id = 'sala_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
-    const sala = { id, nombre: nombreLimpio, imagenes: false, icono: iconoParaNombre(nombreLimpio), creador: usuariosConectados.get(socket.id), creadorId: claveCreador(socket), usuarios: new Set(), vacioDesde: null, permanente: privilegiado };
+    const sala = { id, nombre: nombreLimpio, imagenes: false, icono: iconoParaNombre(nombreLimpio), creador: usuariosConectados.get(socket.id), creadorId: claveCreador(socket), usuarios: new Set(), vacioDesde: null, permanente: privilegiado, ultimaActividad: Date.now() };
     salas.set(id, sala);
     if (sala.permanente) guardarSalaFija(sala);
     // Quien la crea entra directamente; el staff conectado (admin y moderadores) tambien, para tenerla controlada
@@ -1652,7 +1670,7 @@ io.on('connection', (socket) => {
     if (!esPriv && (!esCreador || sala.permanente)) { socket.emit('error_app', 'No puedes cerrar esta sala.'); return; }
 
     if (!esPriv && esCreador) {
-      const hayOtrosDentro = Array.from(sala.usuarios).some(id => id !== socket.id);
+      const hayOtrosDentro = Array.from(sala.usuarios).some(id => id !== socket.id && !esModOAdmin(id));
       if (hayOtrosDentro) {
         socket.emit('error_app', 'No puedes cerrar la sala mientras haya otras personas dentro.');
         return;
@@ -1732,18 +1750,37 @@ io.on('connection', (socket) => {
 
 const PUERTO = process.env.PORT || 3000;
 
-// Cada minuto, borra las salas que llevan 5 minutos o mas sin nadie dentro
+// Revisa las salas: pregunta al creador si la sala lleva un rato sin uso y borra las que llevan 24 h sin personas reales
 setInterval(() => {
   const ahora = Date.now();
   salas.forEach((sala, id) => {
-    if (sala.vacioDesde && ahora - sala.vacioDesde >= 5 * 60 * 1000) {
+    if (sala.oculta || sala.fija) return;
+    marcarEstadoVacio(sala); // se recalcula por si el staff ha entrado, salido o cambiado de rol
+    if (sala.vacioDesde && ahora - sala.vacioDesde >= SALA_VACIA_BORRADO_MS) {
       salas.delete(id);
+      io.socketsLeave(id);
       emitirSalasATodos();
       io.emit('salaEliminada', { salaId: id });
-      io.emit('sistema', { texto: `La sala "${sala.nombre}" se elimino por estar vacia` });
+      io.emit('sistema', { texto: `La sala "${sala.nombre}" se elimino por llevar mucho tiempo sin uso` });
+      return;
+    }
+    // Que entre o salga una persona real reinicia la cuenta de inactividad
+    const reales = personasRealesEn(sala);
+    if (sala.ultimoRecuento !== reales) {
+      if (sala.ultimoRecuento !== undefined) sala.ultimaActividad = ahora;
+      sala.ultimoRecuento = reales;
+    }
+    if (sala.permanente || reales !== 1) return;
+    if (ahora - (sala.ultimaActividad || 0) < SALA_AVISO_INACTIVA_MS || ahora < (sala.noPreguntarHasta || 0)) return;
+    let unico = null;
+    sala.usuarios.forEach(sid => { if (!esModOAdmin(sid)) unico = sid; });
+    if (unico && esCreadorDeSala(sala, unico)) {
+      sala.noPreguntarHasta = ahora + SALA_REPREGUNTA_MS;
+      const sk = io.sockets.sockets.get(unico);
+      if (sk) sk.emit('salaInactiva', { salaId: id, nombre: sala.nombre });
     }
   });
-}, 60 * 1000);
+}, SALA_REVISION_MS);
 
 async function limpiarBloqueosCaducados() {
   if (!baneadosCol) return;
