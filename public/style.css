@@ -1128,3 +1128,9 @@ html[data-tema="oscuro"] .aviso-limite-salas { background: #3a2f10; color: #ffe9
 .item-sala .btn-fotos-sala { background: transparent; color: var(--tinta-suave); padding: 6px; opacity: 0.45; }
 .item-sala .btn-fotos-sala.activa { opacity: 1; }
 .item-sala .btn-fotos-sala:hover { opacity: 1; }
+
+/* La barra de acciones se ancla al lado de la burbuja que tiene espacio: en los mensajes de otras personas
+   (a la izquierda) crece hacia la derecha; en los propios (a la derecha) crece hacia la izquierda.
+   Así no se corta en los mensajes cortos, cuya burbuja es más estrecha que la barra. */
+.mensaje:not(.propio) .acciones-msg { right: auto; left: 10px; }
+.mensaje.propio .acciones-msg { left: auto; right: 10px; }

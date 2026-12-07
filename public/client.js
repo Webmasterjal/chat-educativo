@@ -2133,7 +2133,8 @@ function agregarAcciones(div, item, textoReporte) {
     });
   }
   if (item.nick !== miNick) barra.appendChild(crearBotonReportar(item.nick, textoReporte));
-  if (item.nick !== miNick && item.rol !== 'admin' && item.rol !== 'moderador' && !String(item.id).startsWith('bot_')) barra.appendChild(crearBotonSilenciar(item.nick));
+  // No se silencia al staff, y en la sala Staff (todos son staff, incluidos los mensajes del historial) no se ofrece
+  if (item.nick !== miNick && salaActiva !== 'staff' && item.rol !== 'admin' && item.rol !== 'moderador' && !String(item.id).startsWith('bot_')) barra.appendChild(crearBotonSilenciar(item.nick));
   if (esPrivilegiado() && item.id) barra.appendChild(crearBotonEliminar(item.id));
   if (barra.children.length) div.appendChild(barra);
 }
