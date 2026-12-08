@@ -169,6 +169,7 @@ async function conectarDB() {
   await cargarBaneados();
   await cargarSalasFijas();
   await cargarAvatares();
+  await restaurarRecientesStaff();
   console.log('Conectado a la base de datos correctamente');
 }
 
@@ -459,6 +460,21 @@ async function enviarHistorialStaff(socket) {
       : { id: n.msgId, nick: n.nick, texto: n.texto, hora: fechaHoraMadrid(n.fecha) }
     ));
   } catch (e) { /* silencioso: si falla, simplemente no hay historial */ }
+}
+
+// Tras un reinicio, el historial de Staff vuelve de la base de datos; hay que "recordar" esos mensajes para que
+// se pueda reaccionar, responder o borrarlos igual que los recientes (si no, el servidor no los reconoce y no pasa nada).
+async function restaurarRecientesStaff() {
+  if (!notasStaffCol) return;
+  try {
+    const sala = salas.get('staff');
+    if (!sala) return;
+    const historial = await notasStaffCol.find({}).sort({ fecha: -1, _id: -1 }).limit(LIMITE_HISTORIAL_STAFF).toArray();
+    sala.recientes = historial.reverse()
+      .filter(n => n.tipo !== 'sistema' && n.msgId)
+      .map(n => ({ id: n.msgId, nick: n.nick, tipo: 'texto', texto: n.texto, reacciones: new Map() }))
+      .slice(-MAX_RECIENTES_POR_SALA);
+  } catch (e) { /* silencioso: si falla, solo las reacciones a mensajes antiguos no funcionaran */ }
 }
 
 function salirDeStaff(socket) {

@@ -443,7 +443,7 @@ function renderMensajes(conservarScrollEn) {
       return;
     }
 
-    if (usuariosIgnorados.has(item.nick) && item.rol !== 'admin' && item.rol !== 'moderador') {
+    if (usuariosIgnorados.has(item.nick) && (salaActiva === 'staff' || (item.rol !== 'admin' && item.rol !== 'moderador'))) {
       div.className = 'mensaje mensaje-silenciado';
       div.innerHTML = `<p class="imagen-eliminada">🔇 Mensaje oculto (has silenciado a ${escapar(item.nick)})</p>`;
       chat.appendChild(div);
@@ -2133,8 +2133,8 @@ function agregarAcciones(div, item, textoReporte) {
     });
   }
   if (item.nick !== miNick) barra.appendChild(crearBotonReportar(item.nick, textoReporte));
-  // No se silencia al staff, y en la sala Staff (todos son staff, incluidos los mensajes del historial) no se ofrece
-  if (item.nick !== miNick && salaActiva !== 'staff' && item.rol !== 'admin' && item.rol !== 'moderador' && !String(item.id).startsWith('bot_')) barra.appendChild(crearBotonSilenciar(item.nick));
+  // En las salas normales no se ofrece silenciar al staff (para no perderse avisos de moderación); en la sala Staff sí, como en el resto de salas
+  if (item.nick !== miNick && (salaActiva === 'staff' || (item.rol !== 'admin' && item.rol !== 'moderador')) && !String(item.id).startsWith('bot_')) barra.appendChild(crearBotonSilenciar(item.nick));
   if (esPrivilegiado() && item.id) barra.appendChild(crearBotonEliminar(item.id));
   if (barra.children.length) div.appendChild(barra);
 }
