@@ -477,6 +477,31 @@ function renderMensajesPrivadoCentro(p, conservarScrollEn) {
   if (lim) situarSeparador(separador, lim);
 }
 
+// Los videos se reutilizan entre pintados para que no se corte uno que se esté viendo cuando llega otro mensaje
+const videosPintados = new Map(); // id -> elemento <video>
+function elementoVideo(item) {
+  let v = videosPintados.get(item.id);
+  if (!v) {
+    v = document.createElement('video');
+    v.className = 'video-chat';
+    v.controls = true;
+    v.preload = 'metadata';
+    v.playsInline = true;
+    v.setAttribute('playsinline', '');
+    // Al conocerse su tamaño, si se estaba mirando el final del chat, se vuelve a bajar para que se vea entero
+    v.addEventListener('loadedmetadata', () => {
+      if (chat.scrollHeight - chat.scrollTop - chat.clientHeight < v.clientHeight + 160) chat.scrollTop = chat.scrollHeight;
+    });
+    v.src = item.videoUrl;
+    videosPintados.set(item.id, v);
+  }
+  return v;
+}
+function descartarVideoCache(id) {
+  const v = videosPintados.get(id);
+  if (v) { try { v.pause(); } catch (e) { /* nada */ } v.removeAttribute('src'); v.load(); videosPintados.delete(id); }
+}
+
 function renderMensajes(conservarScrollEn) {
   const priv = privadoActual();
   if (priv) { limpiarRespuesta(); renderMensajesPrivadoCentro(priv, conservarScrollEn); return; }
@@ -513,6 +538,25 @@ function renderMensajes(conservarScrollEn) {
         <p class="imagen-eliminada">[Mensaje eliminado por infringir la norma de respeto]</p>
         <div class="hora">${item.hora}</div>
       `;
+      chat.appendChild(div);
+      return;
+    }
+
+    if (item.tipo === 'video') {
+      div.className = 'mensaje' + (item.nick === miNick ? ' propio' : '');
+      div.innerHTML = `
+        <div class="nick" style="color:${colorDeNick(item.nick)}">${miniAvatarHTML(item.nick, item.registrado)}${escapar(item.nick)}</div>
+        ${citaHTML(item)}
+        ${item.eliminada ? '<p class="imagen-eliminada">🕒 Vídeo eliminado tras 5 minutos</p>' : '<div class="video-hueco"></div>'}
+        <div class="hora">${item.hora}</div>
+        ${reaccionesHTML(item)}
+      `;
+      if (!item.eliminada) {
+        const hueco = div.querySelector('.video-hueco');
+        hueco.replaceWith(elementoVideo(item));
+      }
+      div.dataset.msgId = item.id || '';
+      agregarAcciones(div, item, '[vídeo]');
       chat.appendChild(div);
       return;
     }
@@ -692,6 +736,17 @@ socket.on('usuariosDeSala', ({ salaId, usuarios }) => {
   else if (privadoActivo) renderListaConectadosSala();
 });
 
+// Ultimos 50 mensajes de la sala (todas menos Staff), que llegan al entrar
+socket.on('historialSala', ({ salaId, mensajes }) => {
+  const previos = mensajes.map(m => ({ ...m, tipo: m.tipo || 'texto', salaId, esHistorial: true }));
+  const idsPrevios = new Set(previos.map(m => m.id));
+  const actuales = (mensajesPorSala[salaId] || []).filter(m => !(m.id && idsPrevios.has(m.id)) && !(m.tipo === 'sistema' && /^— /.test(m.texto)));
+  const aviso = { tipo: 'sistema', texto: '— Mensajes anteriores de esta sala —' };
+  const finAviso = { tipo: 'sistema', texto: '— Ahora —' };
+  mensajesPorSala[salaId] = [aviso, ...previos, finAviso, ...actuales];
+  if (salaVisible(salaId)) renderMensajes();
+});
+
 socket.on('historialStaff', (mensajes) => {
   mensajesPorSala['staff'] = mensajes.map(m => ({ ...m, tipo: m.tipo || 'texto', salaId: 'staff' }));
   if (salaVisible('staff')) renderMensajes();
@@ -744,6 +799,13 @@ socket.on('mensajeSala', (msg) => {
       msg.eliminada = true;
       if (salaVisible(msg.salaId)) renderMensajes();
     }, 3 * 60 * 1000);
+  }
+  if (msg.tipo === 'video') {
+    setTimeout(() => {
+      msg.eliminada = true;
+      descartarVideoCache(msg.id);
+      if (salaVisible(msg.salaId)) renderMensajes();
+    }, 5 * 60 * 1000);
   }
   if (msg.nick !== miNick && ((msg.tipo === 'texto' && contieneMiMencion(msg.texto)) || (msg.respuesta && msg.respuesta.nick === miNick))) {
     avisarMensajePrivadoNuevo();
@@ -1087,8 +1149,61 @@ document.getElementById('btnCerrarSesion').addEventListener('click', async () =>
 });
 
 // ---- Subida de imagenes (fotos y GIFs desde el propio dispositivo) ----
+const TIPOS_VIDEO_OK = ['video/mp4', 'video/quicktime', 'video/webm'];
+const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+let subiendoVideo = false;
+const barraSubida = document.createElement('div');
+barraSubida.className = 'barra-subida oculto';
+barraSubida.innerHTML = '<span class="barra-subida-txt"></span><span class="barra-subida-pista"><span class="barra-subida-relleno"></span></span>';
+document.body.appendChild(barraSubida);
+function mostrarSubida(texto, porcentaje) {
+  barraSubida.querySelector('.barra-subida-txt').textContent = texto;
+  barraSubida.querySelector('.barra-subida-relleno').style.width = (porcentaje || 0) + '%';
+  barraSubida.classList.remove('oculto');
+}
+function ocultarSubida() { barraSubida.classList.add('oculto'); }
+
+function subirVideo(file, destino) {
+  if (destino.tipo !== 'sala') { avisar('Los vídeos solo se pueden enviar en las salas, no en los chats privados.'); return; }
+  if (!salaActiva) { avisar('Entra en una sala antes de enviar un vídeo.'); return; }
+  if (!salaActivaPermiteFotos()) { avisar('En esta sala no se pueden enviar fotos ni vídeos. Los puede activar un moderador.'); return; }
+  const extOk = /\.(mp4|mov|webm)$/i.test(file.name);
+  if (!(TIPOS_VIDEO_OK.includes(file.type) || (!file.type && extOk))) { avisar('Formato no válido. Se admiten vídeos MP4, MOV y WebM.'); return; }
+  if (file.size > MAX_VIDEO_BYTES) { avisar(`El vídeo pesa demasiado (${(file.size / 1048576).toFixed(1).replace('.', ',')} MB). El máximo son 25 MB.`); return; }
+  if (subiendoVideo) { avisar('Ya se está subiendo un vídeo. Espera a que termine.'); return; }
+  const salaDestino = salaActiva;
+  const respuestaId = (respondiendoA && respondiendoA.salaId === salaDestino) ? respondiendoA.id : undefined;
+  subiendoVideo = true;
+  mostrarSubida('Subiendo vídeo… 0 %', 0);
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', `/subir-video?sid=${encodeURIComponent(socket.id)}&sala=${encodeURIComponent(salaDestino)}`);
+  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+  xhr.upload.onprogress = (e) => {
+    if (!e.lengthComputable) return;
+    const pc = Math.round(e.loaded / e.total * 100);
+    mostrarSubida(`Subiendo vídeo… ${pc} %`, pc);
+  };
+  const terminar = () => { subiendoVideo = false; ocultarSubida(); };
+  xhr.onerror = () => { terminar(); avisar('No se ha podido subir el vídeo. Comprueba tu conexión e inténtalo de nuevo.'); };
+  xhr.ontimeout = xhr.onerror;
+  xhr.onload = () => {
+    terminar();
+    let datos = {};
+    try { datos = JSON.parse(xhr.responseText); } catch (e) { /* respuesta sin formato */ }
+    if (xhr.status === 200 && datos.id) {
+      socket.emit('mensajeSala', { salaId: salaDestino, videoId: datos.id, imagenNombre: file.name, respuestaAId: respuestaId });
+      limpiarRespuesta();
+    } else {
+      avisar(datos.error || 'No se ha podido subir el vídeo.');
+    }
+  };
+  xhr.timeout = 10 * 60 * 1000;
+  xhr.send(file);
+}
+
 function manejarArchivoSeleccionado(file, destino) {
-  if (!file.type.startsWith('image/')) { avisar('Solo se permiten imágenes (foto en cualquier formato) o GIFs.'); return; }
+  if (file.type.startsWith('video/') || /\.(mp4|mov|webm)$/i.test(file.name)) { subirVideo(file, destino); return; }
+  if (!file.type.startsWith('image/')) { avisar('Solo se permiten imágenes (foto en cualquier formato), GIFs (también animados) o vídeos MP4, MOV y WebM.'); return; }
   if (file.size > 4 * 1024 * 1024) { avisar('La imagen pesa demasiado (máximo 4 MB).'); return; }
   const lector = new FileReader();
   lector.onload = () => {
@@ -1817,6 +1932,9 @@ function cerrarDrawers() { document.body.classList.remove('drawer-salas', 'drawe
 
 function mostrarChat() {
   document.body.dataset.vista = 'chat';
+  document.body.classList.remove('acceso-desde-chat');
+  // Hasta este momento el servidor no cuenta a la persona como presente ni avisa a nadie de que ha entrado
+  socket.emit('entrarChat');
   // Quien entra al chat aparece directamente en La Plaza (el staff además entra en Staff y en todas las salas: lo hace el servidor)
   if (!esPrivilegiado() && !salasUnidas.has('plaza')) socket.emit('unirseSala', { salaId: 'plaza' });
   avisarAcceso('');
@@ -1826,6 +1944,7 @@ function mostrarChat() {
 
 function mostrarAcceso(texto) {
   document.body.dataset.vista = 'acceso';
+  document.body.classList.remove('acceso-desde-chat');
   cerrarDrawers();
   menuUsuario.classList.add('oculto');
   modalMod.classList.add('oculto');
@@ -1849,6 +1968,12 @@ document.getElementById('verClave').addEventListener('click', (e) => {
   e.currentTarget.textContent = mostrar ? '🙈' : '👁';
 });
 document.getElementById('btnInvitado').addEventListener('click', mostrarChat);
+// Un invitado que ya está dentro puede iniciar sesión o crear cuenta sin salir del chat
+document.getElementById('btnCabLogin').addEventListener('click', () => {
+  mostrarAcceso();
+  document.body.classList.add('acceso-desde-chat');
+});
+document.getElementById('btnVolverChat').addEventListener('click', mostrarChat);
 document.getElementById('verNormasAcceso').addEventListener('click', () => modalNormas.classList.remove('oculto'));
 
 // Estado de conexión (el servidor gratuito de Render puede tardar en despertar)
@@ -1862,7 +1987,7 @@ socket.on('unido', ({ auto }) => { if (!auto) cerrarDrawers(); });
 
 // Si el servidor se reinicia, la sesión en memoria se pierde: volvemos al acceso en limpio
 socket.on('bienvenida', () => {
-  if (yaSaludo && document.body.dataset.vista === 'chat') {
+  if (yaSaludo && (document.body.dataset.vista === 'chat' || document.body.classList.contains('acceso-desde-chat'))) {
     const eraInvitado = !document.body.classList.contains('es-registrado');
     salasUnidas.clear();
     salaActiva = null;
@@ -2086,7 +2211,7 @@ function tiempoRelativo(ms) {
 }
 socket.on('listaImagenes', (lista) => {
   listaImagenes.innerHTML = lista.length
-    ? lista.map(i => `<div class="fila-equipo"><span class="equipo-nombre">${escapar(i.nick)} <small>· ${escapar(i.sala)}</small></span>` +
+    ? lista.map(i => `<div class="fila-equipo"><span class="equipo-nombre">${i.video ? '🎬 ' : ''}${escapar(i.nick)} <small>· ${escapar(i.sala)}</small></span>` +
         `<span class="equipo-detalle">${tiempoRelativo(i.fecha)} <button type="button" class="btn-ver-imagen" data-id="${escapar(i.id)}">Ver</button></span></div>`).join('')
     : '<p class="ayuda">No hay imágenes guardadas ahora mismo.</p>';
 });
@@ -2096,14 +2221,29 @@ listaImagenes.addEventListener('click', (e) => {
 });
 socket.on('imagenModeracion', (d) => {
   imagenActual = d;
-  document.getElementById('visorImg').src = d.dataUrl;
+  const visorImgEl = document.getElementById('visorImg');
+  const visorVidEl = document.getElementById('visorVid');
+  visorImgEl.classList.toggle('oculto', !!d.video);
+  visorVidEl.classList.toggle('oculto', !d.video);
+  if (d.video) { visorVidEl.src = d.video; } else { visorVidEl.pause(); visorVidEl.removeAttribute('src'); visorImgEl.src = d.dataUrl; }
   document.getElementById('visorInfo').textContent = `Enviada por ${d.nick} en "${d.sala}" ${tiempoRelativo(d.fecha)}.`;
   modalImagen.classList.remove('oculto');
 });
-document.getElementById('btnCerrarImagen').addEventListener('click', () => modalImagen.classList.add('oculto'));
-modalImagen.addEventListener('click', (e) => { if (e.target === modalImagen) modalImagen.classList.add('oculto'); });
+function cerrarVisorImagen() { document.getElementById('visorVid').pause(); modalImagen.classList.add('oculto'); }
+document.getElementById('btnCerrarImagen').addEventListener('click', cerrarVisorImagen);
+modalImagen.addEventListener('click', (e) => { if (e.target === modalImagen) cerrarVisorImagen(); });
 document.getElementById('btnGuardarImagen').addEventListener('click', () => {
   if (!imagenActual) return;
+  if (imagenActual.video) {
+    const av = document.createElement('a');
+    av.href = imagenActual.video;
+    av.download = `video-${String(imagenActual.nick).replace(/[^\w-]/g, '')}-${Date.now()}.mp4`;
+    document.body.appendChild(av);
+    av.click();
+    av.remove();
+    mostrarToast('Vídeo guardado en tu dispositivo.');
+    return;
+  }
   const m = /^data:image\/([a-z0-9+.-]+);/i.exec(imagenActual.dataUrl) || [];
   const ext = ({ jpeg: 'jpg', 'svg+xml': 'svg' })[m[1]] || m[1] || 'png';
   const f = new Date(imagenActual.fecha || Date.now());
@@ -2119,8 +2259,8 @@ document.getElementById('btnGuardarImagen').addEventListener('click', () => {
 document.getElementById('btnRetirarImagen').addEventListener('click', () => {
   if (!imagenActual) return;
   socket.emit('eliminarMensaje', { salaId: imagenActual.salaId, mensajeId: imagenActual.id });
-  mostrarToast('Imagen retirada del chat. La copia sigue guardada hasta que caduque.');
-  modalImagen.classList.add('oculto');
+  mostrarToast('Retirado del chat. La copia sigue guardada hasta que caduque.');
+  cerrarVisorImagen();
 });
 document.getElementById('btnBloquearAutor').addEventListener('click', () => {
   if (!imagenActual) return;
@@ -2238,7 +2378,7 @@ function limpiarRespuesta() {
 }
 function empezarRespuesta(item) {
   respondiendoA = { salaId: salaActiva, id: item.id, nick: item.nick };
-  document.getElementById('textoRespuesta').textContent = `↩ Respondiendo a ${item.nick}: ${item.tipo === 'imagen' ? '📷 Imagen' : String(item.texto).slice(0, 60)}`;
+  document.getElementById('textoRespuesta').textContent = `↩ Respondiendo a ${item.nick}: ${item.tipo === 'imagen' ? '📷 Imagen' : (item.tipo === 'video' ? '🎬 Vídeo' : String(item.texto).slice(0, 60))}`;
   barraRespuesta.classList.remove('oculto');
   entrada.focus();
 }

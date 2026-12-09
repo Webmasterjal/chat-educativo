@@ -21,6 +21,31 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 5 * 1024 * 1024 });
 
+// ---- Videos en las salas (hasta 25 MB) ----
+// Se suben por HTTP (no por el socket) y se guardan solo en la memoria del servidor: se ven 5 minutos en el chat
+// y se conservan 30 minutos para que moderacion pueda revisarlos. Hay un tope de memoria para no saturar Render gratuito.
+const MAX_TAMANO_VIDEO = 25 * 1024 * 1024;
+const MAX_MEMORIA_VIDEOS = 120 * 1024 * 1024;
+const VIDEO_VIDA_MS = 30 * 60 * 1000;
+const videosMem = new Map(); // id -> { buf, mime, nick, salaId, socketId, fecha, usado }
+let memoriaVideos = 0;
+function detectarVideo(buf) {
+  if (!buf || buf.length < 16) return null;
+  if (buf[0] === 0x1A && buf[1] === 0x45 && buf[2] === 0xDF && buf[3] === 0xA3) return { mime: 'video/webm', ext: 'webm' };
+  if (buf.slice(4, 8).toString('latin1') === 'ftyp') {
+    const marca = buf.slice(8, 12).toString('latin1');
+    return marca === 'qt  ' ? { mime: 'video/quicktime', ext: 'mov' } : { mime: 'video/mp4', ext: 'mp4' };
+  }
+  return null;
+}
+function borrarVideo(id) {
+  const v = videosMem.get(id);
+  if (!v) return;
+  memoriaVideos -= v.buf.length;
+  videosMem.delete(id);
+}
+
+
 app.use((req, res, next) => {
   res.set('Referrer-Policy', 'no-referrer');
   res.set('X-Content-Type-Options', 'nosniff');
@@ -28,6 +53,54 @@ app.use((req, res, next) => {
 });
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.json());
+
+// Subida de un video a una sala: el cuerpo es el archivo tal cual (maximo 25 MB). Despues el cliente lo publica por el socket.
+app.post('/subir-video', express.raw({ type: () => true, limit: MAX_TAMANO_VIDEO + 1024 }), (req, res) => {
+  const fallo = (codigo, error) => res.status(codigo).json({ error });
+  const sk = io.sockets.sockets.get(String(req.query.sid || ''));
+  const salaId = String(req.query.sala || '');
+  if (!sk || !sk.data.dentro) return fallo(403, 'Tu conexión no es válida. Recarga la página.');
+  if (obtenerIPDesdeRequest(req) !== obtenerIP(sk)) return fallo(403, 'Tu conexión no es válida. Recarga la página.');
+  const sala = salas.get(salaId);
+  if (!sala || !sk.data.salasUnidas.has(salaId)) return fallo(403, 'Entra en la sala antes de enviar un vídeo.');
+  if (!salaPermiteFotos(sala)) return fallo(403, 'En esta sala no se pueden enviar fotos ni vídeos. Los puede activar un moderador.');
+  const buf = req.body;
+  if (!Buffer.isBuffer(buf) || !buf.length) return fallo(400, 'El archivo está vacío.');
+  if (buf.length > MAX_TAMANO_VIDEO) return fallo(413, 'El vídeo pesa demasiado (máximo 25 MB).');
+  const tipo = detectarVideo(buf);
+  if (!tipo) return fallo(415, 'Formato no válido. Se admiten vídeos MP4, MOV y WebM.');
+  if (!esModOAdmin(sk.id) && !recuperacion.permitir('video:' + sk.id, 1, 60 * 1000)) return fallo(429, 'Espera un minuto antes de enviar otro vídeo.');
+  if (memoriaVideos + buf.length > MAX_MEMORIA_VIDEOS) return fallo(503, 'Ahora mismo hay muchos vídeos en el chat. Inténtalo de nuevo en unos minutos.');
+  const id = 'vid_' + require('crypto').randomBytes(12).toString('hex');
+  videosMem.set(id, { buf, mime: tipo.mime, nick: usuariosConectados.get(sk.id), salaId, socketId: sk.id, fecha: Date.now(), usado: false });
+  memoriaVideos += buf.length;
+  setTimeout(() => borrarVideo(id), VIDEO_VIDA_MS);
+  res.json({ id });
+});
+
+// Si el archivo supera el limite o la peticion llega rota, se responde en formato JSON (no con una pagina de error)
+app.use('/subir-video', (err, req, res, next) => {
+  if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'El vídeo pesa demasiado (máximo 25 MB).' });
+  return res.status(400).json({ error: 'No se ha podido recibir el vídeo.' });
+});
+
+// Reproduccion del video (con soporte de "Range", que necesitan Safari/iPhone para poder reproducir)
+app.get('/v/:id', (req, res) => {
+  const v = videosMem.get(String(req.params.id || ''));
+  if (!v || !v.usado) return res.status(404).end();
+  const total = v.buf.length;
+  res.set({ 'Content-Type': v.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=600', 'Content-Disposition': 'inline' });
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''));
+  if (m && (m[1] || m[2])) {
+    let ini = m[1] === '' ? Math.max(total - Number(m[2]), 0) : Number(m[1]);
+    let fin = m[1] === '' || m[2] === '' ? total - 1 : Math.min(Number(m[2]), total - 1);
+    if (ini > fin || ini >= total) { res.set('Content-Range', `bytes */${total}`); return res.status(416).end(); }
+    res.status(206).set({ 'Content-Range': `bytes ${ini}-${fin}/${total}`, 'Content-Length': fin - ini + 1 });
+    return res.end(v.buf.slice(ini, fin + 1));
+  }
+  res.set('Content-Length', total);
+  res.end(v.buf);
+});
 
 // ---- Fotos de perfil aprobadas (solo las autorizadas por el administrador se sirven aqui) ----
 const avataresCache = new Map(); // usuarioClave -> { buf, mime, v }
@@ -95,15 +168,26 @@ const MAX_IMAGENES_RETENIDAS = 40;    // tope para no llenar la memoria del serv
 
 // ---- Mensajes recientes de cada sala (solo en memoria, hasta 100) ----
 // Sirven para comprobar que una respuesta o una reacción apuntan a un mensaje real (nadie puede inventar citas).
-const MAX_RECIENTES_POR_SALA = 100;
+const MAX_RECIENTES_POR_SALA = 150;
+const MAX_HISTORIAL_SALA = 50; // los ultimos 50 mensajes de texto de cada sala (menos Staff, que tiene su propio historial) se ven al entrar
 const REACCIONES_PERMITIDAS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 function recordarMensaje(sala, msg) {
   sala.ultimaActividad = Date.now();
   if (!sala.recientes) sala.recientes = [];
-  sala.recientes.push({ id: msg.id, nick: msg.nick, tipo: msg.tipo, texto: msg.tipo === 'imagen' ? '' : msg.texto, reacciones: new Map() });
+  const esMedia = msg.tipo === 'imagen' || msg.tipo === 'video';
+  // "datos" guarda el mensaje de texto tal cual para poder ensenarlo a quien entre despues (las fotos y videos no se guardan en el historial)
+  sala.recientes.push({ id: msg.id, nick: msg.nick, tipo: msg.tipo, texto: esMedia ? '' : msg.texto, reacciones: new Map(), datos: esMedia ? null : msg });
   if (sala.recientes.length > MAX_RECIENTES_POR_SALA) sala.recientes.shift();
 }
-const resumenCita = (m) => (m.tipo === 'imagen' ? '📷 Imagen' : String(m.texto).slice(0, 90));
+const resumenCita = (m) => (m.tipo === 'imagen' ? '📷 Imagen' : (m.tipo === 'video' ? '🎬 Vídeo' : String(m.texto).slice(0, 90)));
+
+function historialDeSala(sala) {
+  return (sala.recientes || []).filter(m => m.datos).slice(-MAX_HISTORIAL_SALA).map(m => {
+    const reacciones = {};
+    m.reacciones.forEach((e, n) => { (reacciones[e] = reacciones[e] || []).push(n); });
+    return { ...m.datos, reacciones };
+  });
+}
 
 function esImagenValida(dataUrl) {
   return typeof dataUrl === 'string' && /^data:image\/(png|jpe?g|gif|webp|bmp|svg\+xml);base64,/.test(dataUrl) && dataUrl.length <= MAX_TAMANO_IMAGEN;
@@ -393,12 +477,18 @@ function usuariosDeSala(sala) {
 
 // Une al socket a una sala (idempotente). "auto" = entrada automatica: el cliente no cambia de pestana.
 function unirseASala(socket, sala, auto) {
+  const yaEstaba = socket.data.salasUnidas.has(sala.id);
   if (!esModOAdmin(socket.id)) sala.ultimaActividad = Date.now(); // que entre una persona real cuenta como actividad
   socket.join(sala.id);
   sala.usuarios.add(socket.id);
   socket.data.salasUnidas.add(sala.id);
   marcarEstadoVacio(sala);
   socket.emit('unido', { salaId: sala.id, auto: !!auto });
+  // Quien entra en una sala (menos Staff) ve los ultimos 50 mensajes de texto
+  if (!yaEstaba && sala.id !== 'staff') {
+    const h = historialDeSala(sala);
+    if (h.length) socket.emit('historialSala', { salaId: sala.id, mensajes: h });
+  }
 }
 
 function abandonarSala(socket, salaId, avisar) {
@@ -509,8 +599,18 @@ function marcarEstadoVacio(sala) {
   }
 }
 
+// Solo cuenta a quien YA ha entrado de verdad en el chat (no a quien sigue en la pantalla de acceso)
+function totalDentro() {
+  const r = io.sockets.adapter.rooms.get('dentro');
+  return r ? r.size : 0;
+}
+function estaDentro(id) {
+  const sk = io.sockets.sockets.get(id);
+  return !!(sk && sk.data && sk.data.dentro);
+}
+
 function listaUsuarios() {
-  return Array.from(usuariosConectados.entries()).map(([id, nick]) => ({
+  return Array.from(usuariosConectados.entries()).filter(([id]) => estaDentro(id)).map(([id, nick]) => ({
     id, nick,
     rol: id === adminSocketId ? 'admin' : (moderadores.has(id) ? 'moderador' : 'usuario')
   }));
@@ -857,12 +957,23 @@ io.on('connection', (socket) => {
   socket.data.privados = new Map(); // otroNick -> canalId
   socket.data.registrado = false;
 
-  socket.emit('bienvenida', { nick, totalConectados: usuariosConectados.size, salas: listaSalasPara(socket.id) });
+  socket.data.dentro = false; // hasta que no entre de verdad (invitado, registro o inicio de sesion) no cuenta como presente
+  socket.emit('bienvenida', { nick, totalConectados: totalDentro(), salas: listaSalasPara(socket.id) });
   socket.emit('configCuenta', { recuperacion: recuperacion.activo() });
   socket.emit('avatares', mapaAvatares());
   socket.emit('iceServers', ICE_SERVERS);
-  socket.broadcast.emit('sistema', { texto: `${nick} se ha conectado` });
-  io.emit('totalConectados', usuariosConectados.size);
+
+  // ---- Entrar de verdad en el chat (invitado) ----
+  function marcarDentro() {
+    if (socket.data.dentro) return false;
+    socket.data.dentro = true;
+    socket.join('dentro');
+    io.emit('totalConectados', totalDentro());
+    return true;
+  }
+  socket.on('entrarChat', () => {
+    if (marcarDentro()) socket.to('dentro').emit('sistema', { texto: `${usuariosConectados.get(socket.id)} se ha conectado` });
+  });
 
   // ---- Registro de cuenta nueva ----
   // ---- Cerrar sesion (vuelve a ser usuario anonimo con nick aleatorio) ----
@@ -874,13 +985,16 @@ io.on('connection', (socket) => {
     Array.from(socket.data.salasUnidas).forEach(id => abandonarSala(socket, id, false));
     socket.data.registrado = false;
     socket.data.usuario = null;
+    const estabaDentro = !!socket.data.dentro;
+    socket.data.dentro = false;
+    socket.leave('dentro');
 
     const nuevoNick = generarNick();
     usuariosConectados.set(socket.id, nuevoNick);
 
     socket.emit('sesionCerrada', { nick: nuevoNick });
-    io.emit('sistema', { texto: `${nickAnterior} ha cerrado sesion` });
-    io.emit('totalConectados', usuariosConectados.size);
+    if (estabaDentro) io.to('dentro').emit('sistema', { texto: `${nickAnterior} ha cerrado sesion` });
+    io.emit('totalConectados', totalDentro());
     emitirSalasATodos();
   };
   socket.on('cerrarSesion', hacerCerrarSesion);
@@ -910,7 +1024,7 @@ io.on('connection', (socket) => {
       await usuariosCol.insertOne({ usuario: u, usuarioClave: uClave, hash, rol: 'usuario', mayorDeEdad: true, email: correo, emailVerificado: false, creado: new Date() });
       aplicarSesion(socket, u, 'usuario');
       socket.emit('sesionIniciada', { usuario: u, rol: 'usuario' });
-      io.emit('sistema', { texto: `${u} se ha registrado` });
+      io.to('dentro').emit('sistema', { texto: `${u} se ha registrado` });
       if (correo) {
         const enviado = await recuperacion.enviarVerificacion({ usuario: u, usuarioClave: uClave }, correo);
         socket.emit('estadoCorreo', { email: recuperacion.enmascarar(correo), verificado: false });
@@ -963,7 +1077,7 @@ io.on('connection', (socket) => {
     aplicarSesion(socket, doc.usuario, doc.rol);
     socket.emit('sesionIniciada', { usuario: doc.usuario, rol: doc.rol });
     socket.emit('estadoCorreo', { email: doc.email ? recuperacion.enmascarar(doc.email) : null, verificado: !!doc.emailVerificado });
-    io.emit('sistema', { texto: `${doc.usuario} ha iniciado sesion` });
+    io.to('dentro').emit('sistema', { texto: `${doc.usuario} ha iniciado sesion` });
   });
 
   // ---- Eliminar la propia cuenta (hay que repetir la contraseña) ----
@@ -1083,6 +1197,9 @@ io.on('connection', (socket) => {
   }
 
   function aplicarSesion(socket, usuario, rol) {
+    // Si venia de invitado con chats privados abiertos, se cierran (el nombre cambia y dejarian de coincidir)
+    Array.from(socket.data.privados.values()).forEach(canalId => cerrarPrivadoInterno(socket, canalId, 'cerrado'));
+    marcarDentro();
     usuariosConectados.set(socket.id, usuario);
     socket.data.registrado = true;
     socket.data.usuario = usuario;
@@ -1092,7 +1209,7 @@ io.on('connection', (socket) => {
     salas.forEach(sl => { if (sl.creadorId === 's:' + socket.id) { sl.creadorId = claveCreador(socket); sl.creador = usuario; } });
     enviarEstadoAvatar(socket).catch(() => {});
     if (rol === 'admin') avisarPendientesAdmin().catch(() => {});
-    io.emit('totalConectados', usuariosConectados.size);
+    io.emit('totalConectados', totalDentro());
     emitirSalasATodos();
     // El nombre ha cambiado (de invitado a cuenta): se refresca la lista de personas de sus salas
     socket.data.salasUnidas.forEach(id => {
@@ -1103,6 +1220,7 @@ io.on('connection', (socket) => {
 
   // ---- Crear sala ----
   socket.on('crearSala', ({ nombre }) => {
+    if (!socket.data.dentro) return;
     const nombreLimpio = String(nombre || '').trim().slice(0, 30);
     if (!nombreLimpio) return;
     const privilegiado = esModOAdmin(socket.id);
@@ -1156,6 +1274,7 @@ io.on('connection', (socket) => {
 
   // ---- Unirse a sala ----
   socket.on('unirseSala', ({ salaId }) => {
+    if (!socket.data.dentro) return;
     const sala = salas.get(salaId);
     if (!sala) return;
     const privilegiado = esModOAdmin(socket.id);
@@ -1178,7 +1297,7 @@ io.on('connection', (socket) => {
   });
 
   // ---- Mensaje en una sala ----
-  socket.on('mensajeSala', async ({ salaId, texto, imagenDataUrl, imagenNombre, respuestaAId }) => {
+  socket.on('mensajeSala', async ({ salaId, texto, imagenDataUrl, imagenNombre, respuestaAId, videoId }) => {
     const sala = salas.get(salaId);
     if (!sala) return;
     const privilegiado = esModOAdmin(socket.id);
@@ -1202,6 +1321,28 @@ io.on('connection', (socket) => {
     // Si responde a un mensaje, la cita se toma del servidor (no de lo que diga el cliente)
     const citada = respuestaAId ? (sala.recientes || []).find(m => m.id === String(respuestaAId)) : null;
     const respuesta = citada ? { id: citada.id, nick: citada.nick, texto: resumenCita(citada) } : null;
+
+    // ---- Video (ya subido por HTTP; aqui solo se publica) ----
+    if (videoId) {
+      const v = videosMem.get(String(videoId));
+      if (!v || v.usado || v.socketId !== socket.id || v.salaId !== salaId) {
+        socket.emit('error_app', 'No se ha podido publicar el vídeo. Vuelve a intentarlo.');
+        return;
+      }
+      if (!salaPermiteFotos(sala)) {
+        socket.emit('error_app', 'En esta sala no se pueden enviar fotos ni vídeos. Los puede activar un moderador.');
+        return;
+      }
+      v.usado = true;
+      const msg = { salaId, id: String(videoId), nick, rol: rolDe(socket.id), registrado: !!socket.data.registrado, tipo: 'video', videoUrl: '/v/' + String(videoId), imagenNombre: String(imagenNombre || 'video').slice(0, 80), hora };
+      if (respuesta) msg.respuesta = respuesta;
+      recordarMensaje(sala, msg);
+      io.to(salaId).emit('mensajeSala', msg);
+      const espectadores = [adminSocketId, ...moderadores].filter(sid => sid && !sala.usuarios.has(sid));
+      espectadores.forEach(sid => io.to(sid).emit('mensajeSala', msg));
+      socket.emit('sistema', { texto: 'Tu vídeo se retira de la vista en 5 minutos. Se guarda una copia unos 30 minutos solo para moderación.' });
+      return;
+    }
 
     if (!imagenDataUrl && esGritando(String(texto || ''))) {
       bloqueadosPorMayus.set(socket.id, Date.now() + BLOQUEO_MAYUS_MS);
@@ -1476,7 +1617,7 @@ io.on('connection', (socket) => {
     socket.emit('estadisticas', {
       totalMensajes: (global && global.totalMensajes) || 0,
       mensajesHoy: (deHoy && deHoy.mensajes) || 0,
-      conectadosAhora: usuariosConectados.size,
+      conectadosAhora: totalDentro(),
       salasActivas: Array.from(salas.values()).filter(s => !s.oculta).length,
       totalRegistrados,
       horaPico,
@@ -1712,11 +1853,18 @@ io.on('connection', (socket) => {
     if (!esModOAdmin(socket.id)) return;
     const lista = Array.from(imagenesModeracion.entries())
       .map(([id, im]) => ({ id, nick: im.nick, sala: nombreDeSala(im.salaId), salaId: im.salaId, fecha: im.fecha }))
+      .concat(Array.from(videosMem.entries()).filter(([, v]) => v.usado)
+        .map(([id, v]) => ({ id, nick: v.nick, sala: nombreDeSala(v.salaId), salaId: v.salaId, fecha: v.fecha, video: true })))
       .sort((a, b) => b.fecha - a.fecha);
     socket.emit('listaImagenes', lista);
   });
   socket.on('verImagen', ({ id }) => {
     if (!esModOAdmin(socket.id)) return;
+    const vd = videosMem.get(String(id));
+    if (vd && vd.usado) {
+      socket.emit('imagenModeracion', { id: String(id), nick: vd.nick, sala: nombreDeSala(vd.salaId), salaId: vd.salaId, fecha: vd.fecha, video: '/v/' + String(id) });
+      return;
+    }
     const im = imagenesModeracion.get(String(id));
     if (!im) { socket.emit('error_app', 'Esa imagen ya no está guardada.'); return; }
     socket.emit('imagenModeracion', { id: String(id), nick: im.nick, sala: nombreDeSala(im.salaId), salaId: im.salaId, fecha: im.fecha, dataUrl: im.dataUrl });
@@ -1758,8 +1906,9 @@ io.on('connection', (socket) => {
     });
     if (adminSocketId === socket.id) adminSocketId = null;
     moderadores.delete(socket.id);
-    io.emit('sistema', { texto: `${nickSaliente} se ha desconectado` });
-    io.emit('totalConectados', usuariosConectados.size);
+    // Solo se avisa de la salida si esa persona habia entrado de verdad en el chat
+    if (socket.data.dentro) io.to('dentro').emit('sistema', { texto: `${nickSaliente} se ha desconectado` });
+    io.emit('totalConectados', totalDentro());
     emitirSalasATodos();
   });
 });

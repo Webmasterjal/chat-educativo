@@ -1147,3 +1147,95 @@ html[data-tema="oscuro"] .separador-sin-leer span { background: #3b2a27; }
 .btn-mencion { font-weight: 800; font-size: 20px; color: var(--pri); }
 .panel-menciones { max-height: min(46vh, 320px); overflow-y: auto; overscroll-behavior: contain; }
 @media (max-width: 400px) { .btn-mencion { font-size: 18px; } }
+
+
+/* ================== LEMA EN LA CABECERA, BOTÓN DE ENTRAR, VÍDEOS (18.ª entrega) ================== */
+.cab-lema {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; align-items: center; justify-content: center; gap: 16px;
+  margin: 0 18px;
+  pointer-events: none; user-select: none;
+}
+.cab-lema-linea {
+  flex: 1 1 24px; max-width: 150px; height: 1px;
+  background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.7));
+}
+.cab-lema-linea:last-child { background: linear-gradient(90deg, rgba(255,255,255,0.7), rgba(255,255,255,0)); }
+.cab-lema-texto {
+  flex: 0 1 auto; min-width: 0;
+  font-size: 15px; font-weight: 600; font-style: italic; letter-spacing: 0.04em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  color: transparent;
+  background: linear-gradient(100deg, rgba(255,255,255,0.78) 0%, rgba(255,255,255,0.78) 38%, #fff 50%, rgba(255,255,255,0.78) 62%, rgba(255,255,255,0.78) 100%);
+  background-size: 250% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  text-shadow: none;
+  animation: brillo-lema 7s ease-in-out infinite;
+}
+.cab-lema-texto i { font-style: normal; font-size: 0.7em; margin: 0 5px; vertical-align: 1px; opacity: 0.85; color: #fff; -webkit-text-fill-color: #fff; }
+@keyframes brillo-lema {
+  0%, 15% { background-position: 100% 0; }
+  60%, 100% { background-position: 0 0; }
+}
+@media (prefers-reduced-motion: reduce) { .cab-lema-texto { animation: none; background-position: 50% 0; } }
+@media (max-width: 1240px) { .cab-lema-texto { font-size: 12.5px; letter-spacing: 0; } .cab-lema-texto i { margin: 0 3px; } .cab-lema { gap: 8px; margin: 0 10px; } .cab-lema-linea { flex-basis: 12px; } }
+@media (max-width: 1100px) { .cab-lema-linea { display: none; } .cab-lema { margin: 0 8px; } }
+@media (max-width: 1000px) { .cab-lema { display: none; } }
+
+.btn-cab-login {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 38px; padding: 0 14px; border: 0; border-radius: 999px; cursor: pointer;
+  background: #fff; color: var(--pri); font-weight: 800; font-size: 13px; white-space: nowrap;
+  box-shadow: 0 2px 10px rgba(30, 20, 100, 0.22);
+  transition: transform 0.15s, filter 0.15s;
+}
+.btn-cab-login:hover { transform: translateY(-1px); filter: brightness(1.05); }
+:root[data-tema="oscuro"] .btn-cab-login { background: rgba(255,255,255,0.92); color: #4B34D6; }
+body.es-registrado .solo-invitado { display: none !important; }
+@media (max-width: 520px) {
+  .btn-cab-login { width: 38px; padding: 0; justify-content: center; }
+  .btn-cab-login-txt { display: none; }
+}
+@media (max-width: 380px) { .btn-cab-login { width: 36px; height: 36px; } }
+
+.btn-solo-desde-chat, .aviso-desde-chat { display: none; }
+body.acceso-desde-chat .btn-solo-desde-chat { display: block; }
+body.acceso-desde-chat .aviso-desde-chat { display: block; text-align: center; margin: 8px 0 0; }
+body.acceso-desde-chat .btn-solo-entrada { display: none; }
+
+.mensaje video.video-chat {
+  display: block; margin-top: 4px; border-radius: 12px; background: #000;
+  width: 100%; max-width: 320px; max-height: 300px;
+}
+@media (max-width: 860px) { .mensaje video.video-chat { max-width: 100%; } }
+.visor-imagen video { display: block; max-width: 100%; max-height: 60vh; margin: 0 auto 12px; border-radius: 12px; background: #000; }
+.visor-imagen video.oculto { display: none; }
+
+.barra-subida {
+  position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
+  width: min(360px, calc(100vw - 24px)); z-index: 125;
+  background: var(--panel); color: var(--tinta);
+  border: 2px solid var(--pri); border-radius: 14px; padding: 10px 14px;
+  box-shadow: var(--sombra); font-size: 13px; font-weight: 700;
+}
+.barra-subida.oculto { display: none; }
+.barra-subida-pista { display: block; height: 8px; border-radius: 99px; background: var(--pri-claro); margin-top: 8px; overflow: hidden; }
+.barra-subida-relleno { display: block; height: 100%; width: 0; background: var(--degradado); transition: width 0.15s; }
+
+/* Portada: condiciones con lectura obligatoria */
+.condiciones-titulo { font-size: 14px; font-weight: 800; margin: 20px 0 8px; text-align: left; max-width: 480px; margin-left: auto; margin-right: auto; }
+.condiciones-caja {
+  max-width: 560px; margin: 0 auto 8px; text-align: left;
+  max-height: min(46vh, 420px); overflow-y: auto; overscroll-behavior: contain;
+  background: var(--fondo); border: 2px solid var(--borde); border-radius: 16px; padding: 6px 18px 4px;
+  -webkit-overflow-scrolling: touch;
+}
+.condiciones-caja:focus-visible { outline: 3px solid var(--pri); outline-offset: 2px; }
+.condiciones-caja .landing-seccion { background: transparent; border: 0; border-radius: 0; padding: 14px 0 6px; margin: 0; }
+.condiciones-caja .landing-seccion + .landing-seccion { border-top: 1px dashed var(--borde); }
+.condiciones-caja .landing-seccion h3 { font-size: 16px; }
+.condiciones-caja .landing-seccion p, .condiciones-caja .landing-lista li { font-size: 13.5px; }
+.condiciones-estado { max-width: 480px; margin: 0 auto 12px; font-size: 12.5px; font-weight: 700; color: var(--tinta-suave); text-align: left; }
+.condiciones-estado.leido { color: var(--ok); }
+.landing-checkbox.bloqueada { opacity: 0.55; cursor: not-allowed; }
+.landing-checkbox.bloqueada input { cursor: not-allowed; }

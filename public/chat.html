@@ -65,7 +65,9 @@
       </div>
 
       <div class="separador"><span>o</span></div>
-      <button type="button" id="btnInvitado" class="btn btn-fantasma btn-ancho">👤 Entrar como invitado</button>
+      <button type="button" id="btnInvitado" class="btn btn-fantasma btn-ancho btn-solo-entrada">👤 Entrar como invitado</button>
+      <button type="button" id="btnVolverChat" class="btn btn-fantasma btn-ancho btn-solo-desde-chat">← Volver al chat sin iniciar sesión</button>
+      <p class="ayuda aviso-desde-chat">Si tienes algún chat privado abierto, se cerrará al iniciar sesión.</p>
       <p class="acceso-pie"><span id="estadoConexion" class="estado-conexion">Conectando con el servidor… (puede tardar unos segundos)</span><br><button type="button" id="verNormasAcceso" class="enlace">Ver normas y privacidad</button></p>
     </div>
   </main>
@@ -82,7 +84,13 @@
           <h1>La Plaza</h1>
         </div>
       </div>
+      <div class="cab-lema" aria-label="Lema del chat: Educación, respeto y buen humor">
+        <span class="cab-lema-linea" aria-hidden="true"></span>
+        <span class="cab-lema-texto">Educación <i aria-hidden="true">✦</i> respeto <i aria-hidden="true">✦</i> y buen humor</span>
+        <span class="cab-lema-linea" aria-hidden="true"></span>
+      </div>
       <div class="cabecera-derecha">
+        <button type="button" id="btnCabLogin" class="btn-cab-login solo-invitado" title="Iniciar sesión o crear una cuenta"><span class="btn-cab-login-ico">🔑</span><span class="btn-cab-login-txt">Iniciar sesión</span></button>
         <span class="estado" id="estado">
           <span class="estado-punto"></span>
           <span id="totalConectados" title="Personas conectadas">Conectando...</span>
@@ -178,8 +186,8 @@
           <form class="compositor" id="formulario">
             <button type="button" id="btnEmoji" class="btn-camara" title="Insertar emoji">😊</button>
             <button type="button" id="btnMencion" class="btn-camara btn-mencion" title="Mencionar a alguien de la sala (@)" aria-label="Mencionar a alguien de la sala">@</button>
-            <button type="button" id="btnAdjuntar" class="btn-camara" title="Subir foto o GIF desde tu dispositivo">📷</button>
-            <input type="file" id="inputArchivo" accept="image/*" class="oculto">
+            <button type="button" id="btnAdjuntar" class="btn-camara" title="Subir foto, GIF o vídeo (hasta 25 MB) desde tu dispositivo">📷</button>
+            <input type="file" id="inputArchivo" accept="image/*,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" class="oculto">
             <input type="text" id="entrada" placeholder="Escribe algo con respeto y buen humor..." autocomplete="off" maxlength="400">
             <button type="submit" class="btn-enviar" aria-label="Enviar"><span class="txt-enviar">Enviar </span>➤</button>
           </form>
@@ -373,7 +381,7 @@
           <div id="listaCoberturaSalas" class="lista-usuarios-admin"></div>
           <p class="panel-admin-subtitulo">🖼️ Imágenes enviadas (últimas 24 h)</p>
           <div id="listaImagenes" class="lista-usuarios-admin"></div>
-          <p class="ayuda">Aquí puedes revisar las imágenes que se han enviado aunque ya hayan desaparecido de la sala. Se guardan como máximo 24 horas y un máximo de 40.</p>
+          <p class="ayuda">Aquí puedes revisar las imágenes y vídeos que se han enviado aunque ya hayan desaparecido de la sala. Las imágenes se guardan como máximo 24 horas (máximo 40) y los vídeos unos 30 minutos.</p>
           <p class="ayuda">Los moderadores lo son en todas las salas. Aquí ves quién está dentro de cada una en este momento. Solo lo ve el equipo: para el resto de personas, admin y moderadores son indistinguibles.</p>
 
           <div id="seccionAsignarMod" class="form-crear-sala">
@@ -438,6 +446,7 @@
       <div class="modal-cuerpo visor-imagen">
         <p class="ayuda" id="visorInfo"></p>
         <img id="visorImg" alt="Imagen enviada a una sala">
+        <video id="visorVid" class="oculto" controls playsinline preload="metadata"></video>
         <div class="visor-acciones">
           <button type="button" id="btnGuardarImagen" class="btn btn-primario">💾 Guardar imagen</button>
           <button type="button" id="btnRetirarImagen" class="btn btn-fantasma">🗑 Retirar del chat</button>
@@ -459,7 +468,7 @@
           <h3>📜 Normas de la comunidad</h3>
           <ul class="landing-lista">
             <li>Trata a los demás con respeto. No se permiten insultos, faltas de respeto ni discriminación por ningún motivo.</li>
-            <li>Solo se pueden compartir fotos y GIFs subidos desde tu propio dispositivo. Nada de enlaces externos ni otro tipo de archivos.</li>
+            <li>Solo se pueden compartir fotos, GIFs (también animados) y vídeos (MP4, MOV o WebM, hasta 25 MB) subidos desde tu propio dispositivo. Nada de enlaces externos ni otro tipo de archivos.</li>
             <li>Este chat es solo para personas mayores de 18 años.</li>
             <li>No se tolera el spam, la publicidad no solicitada, ni comportamientos de tipo bot.</li>
             <li>Los administradores y moderadores pueden eliminar contenido, expulsar y bloquear a quien incumpla estas normas.</li>
@@ -481,7 +490,7 @@
           <ul class="landing-lista">
             <li><strong>Si te registras:</strong> guardamos tu nombre de usuario, tu contraseña cifrada y tu confirmación de mayoría de edad.</li>
             <li><strong>Correo electrónico:</strong> solo para confirmar tu cuenta y poder recuperar tu contraseña. Nadie más lo ve, no se usa para publicidad y no se comparte. Para enviar esos mensajes usamos un servicio de envío de correo (Brevo), que recibe tu dirección únicamente en el momento del envío.</li>
-            <li><strong>Mensajes:</strong> no se guardan de forma permanente. Los últimos mensajes de cada sala se conservan solo en la memoria del servidor mientras la sala está activa (para poder responder y reaccionar). Las imágenes se retiran de la vista a los 3 minutos, con copia de moderación durante 24h.</li>
+            <li><strong>Mensajes:</strong> no se guardan de forma permanente. En cada sala (salvo la del equipo de moderación) se conservan solo en la memoria del servidor los últimos 50 mensajes de texto, para que quien entra pueda ver de qué se hablaba y para poder responder y reaccionar; se pierden si el servidor se reinicia. Las imágenes se retiran de la vista a los 3 minutos y los vídeos a los 5 minutos.</li>
             <li><strong>Chats privados:</strong> 100% anónimos, se borran al cerrarse.</li>
             <li><strong>IP:</strong> solo se registra si eres bloqueado por incumplir las normas. Los bloqueos son temporales (24 horas, 72 horas o 7 días según reincidencia) y se te informa del motivo.</li>
             <li><strong>Estadísticas:</strong> guardamos contadores agregados (mensajes, actividad), nunca el contenido.</li>
