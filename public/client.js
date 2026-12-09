@@ -197,6 +197,43 @@ let salaActiva = null;
 
 // ¿Se está viendo ahora mismo esta sala en el centro? (no si hay un privado abierto)
 function salaVisible(id) { return !privadoActivo && id === salaActiva; }
+
+// ---- "Mensajes sin leer": separador en el chat con lo que llegó mientras no estabas mirando ----
+let ausente = document.hidden || !document.hasFocus();   // ¿estoy en otra pestaña o en otra ventana?
+let secuenciaMsgs = 0;                                    // orden de llegada de los mensajes de esta sesión
+const noLeidos = {};                                      // sala o privado -> { desde: nº del primer mensaje sin leer, n, mostrado }
+const claveVista = () => privadoActivo || salaActiva;
+const enVista = (clave) => !ausente && !!clave && clave === claveVista();
+function marcarNoLeido(clave, seq) { if (!noLeidos[clave]) noLeidos[clave] = { desde: seq, n: null, mostrado: false }; }
+function crearSeparadorSinLeer(n) {
+  const d = document.createElement('div');
+  d.className = 'separador-sin-leer';
+  d.innerHTML = `<span>${n === 1 ? '1 mensaje sin leer' : n + ' mensajes sin leer'}</span>`;
+  return d;
+}
+// Cuenta lo que hay sin leer (solo mensajes de otras personas) y lo deja fijo mientras estás mirando
+function contarNoLeidos(lim, lista) {
+  if (lim.n === null) lim.n = lista.filter(m => m._seq >= lim.desde && m.nick !== miNick && m.tipo !== 'sistema' && !usuariosIgnorados.has(m.nick)).length || 1;
+  return lim.n;
+}
+// Lleva el separador a la parte alta de la pantalla la primera vez que se enseña
+function situarSeparador(sep, lim) {
+  if (!sep || lim.mostrado) return false;
+  lim.mostrado = true;
+  chat.scrollTop = chat.scrollTop + (sep.getBoundingClientRect().top - chat.getBoundingClientRect().top) - 12;
+  return true;
+}
+function actualizarPresencia() {
+  const ahora = document.hidden || !document.hasFocus();
+  if (ahora === ausente) return;
+  ausente = ahora;
+  const clave = claveVista();
+  if (ausente) { if (clave) delete noLeidos[clave]; }          // lo que había lo has visto antes de irte
+  else if (clave && noLeidos[clave]) renderMensajes();         // al volver, se enseña el separador
+}
+document.addEventListener('visibilitychange', actualizarPresencia);
+window.addEventListener('blur', actualizarPresencia);
+window.addEventListener('focus', actualizarPresencia);
 const mensajesPorSala = {};
 const escribiendoPorSala = {}; // salaId -> Set de nicks escribiendo
 const timersEscribiendo = {};  // "salaId:nick" -> timeout id
@@ -258,6 +295,8 @@ const mencionesSinLeer = {}; // salaId -> true si alguien me ha nombrado en una 
 function privadoActual() { return privadoActivo ? privados[privadoActivo] : null; }
 
 function activarSala(id) {
+  const previa = claveVista();
+  if (previa && previa !== id) delete noLeidos[previa];   // lo que dejas atrás ya lo has visto
   delete mencionesSinLeer[id];
   privadoActivo = null;
   salaActiva = id;
@@ -267,6 +306,8 @@ function activarSala(id) {
 
 function activarPrivado(canalId) {
   if (!privados[canalId]) return;
+  const previa = claveVista();
+  if (previa && previa !== canalId) delete noLeidos[previa];
   privadoActivo = canalId;
   privados[canalId].sinLeer = 0;
   privados[canalId].nuevo = false;
@@ -354,11 +395,13 @@ function actualizarCompositor() {
     entrada.disabled = !p.conectado;
     btnAdjuntar.disabled = !p.conectado;
     btnAdjuntar.classList.remove('oculto'); // en los privados las fotos siguen disponibles
+    btnMencion.classList.add('oculto');      // y las menciones @ no tienen sentido en un privado
     entrada.placeholder = p.conectado ? `Mensaje privado para ${p.conNick}...` : 'Esta persona se ha desconectado';
   } else {
     entrada.disabled = !salaActiva;
     btnAdjuntar.disabled = !salaActiva;
     btnAdjuntar.classList.toggle('oculto', !salaActivaPermiteFotos());
+    btnMencion.classList.toggle('oculto', !salaActiva);
     entrada.placeholder = salaActiva ? 'Escribe algo con respeto y buen humor...' : 'Entra en una sala para escribir';
   }
 }
@@ -405,7 +448,7 @@ function crearBotonEliminar(mensajeId) {
   return btn;
 }
 
-function renderMensajesPrivadoCentro(p) {
+function renderMensajesPrivadoCentro(p, conservarScrollEn) {
   chat.innerHTML = '';
   if (usuariosIgnorados.has(p.conNick)) {
     chat.innerHTML = '<p class="aviso-silenciado">🔇 Has silenciado a esta persona. Ya no ves sus mensajes.</p>';
@@ -415,7 +458,13 @@ function renderMensajesPrivadoCentro(p) {
     chat.innerHTML = `<p class="aviso-silenciado">Aquí empieza tu conversación privada con ${escapar(p.conNick)}. Nadie más puede verla.<br><br>📹 En este privado puedes hacer una <b>videollamada</b> (con cámara y audio) con el botón de arriba. No empieza hasta que la otra persona acepte y solo existe aquí, entre vosotros dos.</p>`;
     return;
   }
+  const lim = enVista(privadoActivo) ? noLeidos[privadoActivo] : null;
+  let separador = null;
   p.mensajes.forEach(m => {
+    if (lim && !separador && m._seq >= lim.desde) {
+      separador = crearSeparadorSinLeer(contarNoLeidos(lim, p.mensajes));
+      chat.appendChild(separador);
+    }
     const div = document.createElement('div');
     div.className = 'mensaje' + (m.nick === miNick ? ' propio' : '');
     const cuerpo = m.tipo === 'imagen'
@@ -424,16 +473,23 @@ function renderMensajesPrivadoCentro(p) {
     div.innerHTML = `<div class="nick" style="color:${colorDeNick(m.nick)}">${escapar(m.nick)}</div>${cuerpo}<div class="hora">${m.hora}</div>`;
     chat.appendChild(div);
   });
-  chat.scrollTop = chat.scrollHeight;
+  chat.scrollTop = conservarScrollEn !== undefined ? conservarScrollEn : chat.scrollHeight;
+  if (lim) situarSeparador(separador, lim);
 }
 
 function renderMensajes(conservarScrollEn) {
   const priv = privadoActual();
-  if (priv) { limpiarRespuesta(); renderMensajesPrivadoCentro(priv); return; }
+  if (priv) { limpiarRespuesta(); renderMensajesPrivadoCentro(priv, conservarScrollEn); return; }
   if (respondiendoA && respondiendoA.salaId !== salaActiva) limpiarRespuesta();
   chat.innerHTML = '';
   const lista = mensajesPorSala[salaActiva] || [];
+  const lim = enVista(salaActiva) ? noLeidos[salaActiva] : null;
+  let separador = null;
   lista.forEach(item => {
+    if (lim && !separador && item._seq >= lim.desde && item.tipo !== 'sistema') {
+      separador = crearSeparadorSinLeer(contarNoLeidos(lim, lista));
+      chat.appendChild(separador);
+    }
     const div = document.createElement('div');
 
     if (item.tipo === 'sistema') {
@@ -490,6 +546,7 @@ function renderMensajes(conservarScrollEn) {
     chat.appendChild(div);
   });
   chat.scrollTop = conservarScrollEn !== undefined ? conservarScrollEn : chat.scrollHeight;
+  if (lim) situarSeparador(separador, lim);
 }
 
 function renderAvisoEscribiendo() {
@@ -678,6 +735,8 @@ socket.on('dejoEscribir', ({ salaId, nick }) => {
 
 socket.on('mensajeSala', (msg) => {
   if (!mensajesPorSala[msg.salaId]) mensajesPorSala[msg.salaId] = [];
+  msg._seq = ++secuenciaMsgs;
+  if (msg.nick !== miNick && msg.tipo !== 'sistema' && !enVista(msg.salaId)) marcarNoLeido(msg.salaId, msg._seq);
   mensajesPorSala[msg.salaId].push(msg);
   if (escribiendoPorSala[msg.salaId]) escribiendoPorSala[msg.salaId].delete(msg.nick);
   if (msg.tipo === 'imagen') {
@@ -690,7 +749,12 @@ socket.on('mensajeSala', (msg) => {
     avisarMensajePrivadoNuevo();
     if (!salaVisible(msg.salaId)) { mencionesSinLeer[msg.salaId] = true; renderPestañas(); }
   }
-  if (salaVisible(msg.salaId)) { renderMensajes(); renderAvisoEscribiendo(); }
+  if (salaVisible(msg.salaId)) {
+    // Si estás leyendo mensajes antiguos, no te lleva al final de golpe
+    const alFinal = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
+    renderMensajes((alFinal || msg.nick === miNick) ? undefined : chat.scrollTop);
+    renderAvisoEscribiendo();
+  }
 });
 
 socket.on('mensajeEliminado', ({ salaId, mensajeId }) => {
@@ -702,6 +766,7 @@ socket.on('mensajeEliminado', ({ salaId, mensajeId }) => {
 });
 
 socket.on('salaEliminada', ({ salaId }) => {
+  delete noLeidos[salaId];
   salasUnidas.delete(salaId);
   delete mensajesPorSala[salaId];
   if (salaActiva === salaId) salaActiva = null;
@@ -913,6 +978,7 @@ entrada.addEventListener('input', () => {
 formulario.addEventListener('submit', (e) => {
   e.preventDefault();
   const texto = entrada.value.trim();
+  if (texto) delete noLeidos[claveVista()];   // al escribir tú, ya estás al día
   const priv = privadoActual();
   if (priv) {
     if (!texto || !priv.conectado) return;
@@ -1158,9 +1224,12 @@ socket.on('privadoAbierto', ({ canalId, conNick, iniciaste }) => {
 function recibirPrivado(canalId, mensaje) {
   const p = privados[canalId];
   if (!p) return;
+  mensaje._seq = ++secuenciaMsgs;
+  if (mensaje.nick !== miNick && !enVista(canalId)) marcarNoLeido(canalId, mensaje._seq);
   p.mensajes.push(mensaje);
   if (canalId === privadoActivo) {
-    renderMensajes();
+    const alFinal = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
+    renderMensajes((alFinal || mensaje.nick === miNick) ? undefined : chat.scrollTop);
   } else if (mensaje.nick !== miNick) {
     p.sinLeer = (p.sinLeer || 0) + 1;
     renderPestañas();
@@ -1297,7 +1366,7 @@ function actualizarMenciones() {
   mencionesLista = (usuariosPorSala[salaActiva] || [])
     .filter(n => n !== miNick && n.toLowerCase().includes(filtro))
     .sort((a, b) => (b.toLowerCase().startsWith(filtro) - a.toLowerCase().startsWith(filtro)) || a.localeCompare(b))
-    .slice(0, 6);
+    .slice(0, 80);
   if (!mencionesLista.length) { cerrarMenciones(); return; }
   mencionesIndice = Math.min(mencionesIndice, mencionesLista.length - 1);
   panelMenciones.innerHTML = '';
@@ -1312,6 +1381,8 @@ function actualizarMenciones() {
     panelMenciones.appendChild(b);
   });
   panelMenciones.classList.remove('oculto');
+  const activa = panelMenciones.querySelector('.activa');
+  if (activa) activa.scrollIntoView({ block: 'nearest' });
 }
 function elegirMencion(nick) {
   const fin = entrada.selectionStart;
@@ -1323,7 +1394,29 @@ function elegirMencion(nick) {
 }
 entrada.addEventListener('input', () => { mencionesIndice = 0; actualizarMenciones(); });
 entrada.addEventListener('click', actualizarMenciones);
-entrada.addEventListener('blur', () => setTimeout(cerrarMenciones, 120));
+entrada.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== entrada) cerrarMenciones(); }, 150));
+
+// Botón @: inserta la arroba y enseña a todas las personas de la sala para elegir a quién nombrar
+const btnMencion = document.getElementById('btnMencion');
+btnMencion.addEventListener('mousedown', (e) => e.preventDefault());   // que el cuadro de texto no pierda el foco
+btnMencion.addEventListener('click', () => {
+  if (privadoActivo || !salaActiva) return;
+  const original = entrada.value;
+  const pos = entrada.selectionStart != null ? entrada.selectionStart : original.length;
+  const antes = original.slice(0, pos);
+  const sep = (antes && !/\s$/.test(antes)) ? ' ' : '';
+  entrada.value = antes + sep + '@' + original.slice(pos);
+  const nueva = pos + sep.length + 1;
+  entrada.focus();
+  entrada.setSelectionRange(nueva, nueva);
+  mencionesIndice = 0;
+  actualizarMenciones();
+  if (!mencionesLista.length) {
+    entrada.value = original;
+    entrada.setSelectionRange(pos, pos);
+    mostrarToast('No hay nadie más en la sala a quien mencionar.');
+  }
+});
 entrada.addEventListener('keydown', (e) => {
   if (panelMenciones.classList.contains('oculto') || !mencionesLista.length) return;
   if (e.key === 'ArrowDown') { e.preventDefault(); mencionesIndice = (mencionesIndice + 1) % mencionesLista.length; actualizarMenciones(); }

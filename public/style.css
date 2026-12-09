@@ -1134,3 +1134,16 @@ html[data-tema="oscuro"] .aviso-limite-salas { background: #3a2f10; color: #ffe9
    Así no se corta en los mensajes cortos, cuya burbuja es más estrecha que la barra. */
 .mensaje:not(.propio) .acciones-msg { right: auto; left: 10px; }
 .mensaje.propio .acciones-msg { left: auto; right: 10px; }
+
+
+/* ================== MENSAJES SIN LEER Y BOTÓN @ ================== */
+.separador-sin-leer { display: flex; align-items: center; gap: 10px; width: 100%; margin: 14px 0 10px; flex-shrink: 0; }
+.separador-sin-leer::before, .separador-sin-leer::after { content: ''; flex: 1; height: 1px; background: var(--acento); opacity: 0.6; }
+.separador-sin-leer span {
+  color: var(--acento); background: #fff4ef; border: 1px solid var(--acento); border-radius: 999px;
+  padding: 4px 14px; font-size: 12px; font-weight: 800; letter-spacing: 0.02em; white-space: nowrap;
+}
+html[data-tema="oscuro"] .separador-sin-leer span { background: #3b2a27; }
+.btn-mencion { font-weight: 800; font-size: 20px; color: var(--pri); }
+.panel-menciones { max-height: min(46vh, 320px); overflow-y: auto; overscroll-behavior: contain; }
+@media (max-width: 400px) { .btn-mencion { font-size: 18px; } }
