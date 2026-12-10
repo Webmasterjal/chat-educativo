@@ -388,6 +388,10 @@ function salaActivaPermiteFotos() {
   const sl = salasDisponibles.find(x => x.id === salaActiva);
   return !!sl && !!sl.fotos;
 }
+function salaActivaPermiteVideos() {
+  const sl = salasDisponibles.find(x => x.id === salaActiva);
+  return !!sl && !!sl.videos;
+}
 
 function actualizarCompositor() {
   const p = privadoActual();
@@ -400,7 +404,7 @@ function actualizarCompositor() {
   } else {
     entrada.disabled = !salaActiva;
     btnAdjuntar.disabled = !salaActiva;
-    btnAdjuntar.classList.toggle('oculto', !salaActivaPermiteFotos());
+    btnAdjuntar.classList.toggle('oculto', !(salaActivaPermiteFotos() || salaActivaPermiteVideos()));
     btnMencion.classList.toggle('oculto', !salaActiva);
     entrada.placeholder = salaActiva ? 'Escribe algo con respeto y buen humor...' : 'Entra en una sala para escribir';
   }
@@ -644,7 +648,7 @@ function renderListaSalas() {
     div.style.setProperty('--c', colorDeSala(s.id));
     const icono = s.fija ? ICONO_PLAZA + ' ' : (s.icono ? s.icono + ' ' : '');
     // Estas marcas son solo para el staff: los usuarios no ven si una sala es fija o si permite fotos
-    const fijada = !esPrivilegiado() ? '' : (((s.permanente && s.id !== 'staff' && !s.fija) ? ' <span class="marca-fija" title="Sala fija">📌</span>' : '') + ((s.fotos && s.id !== 'staff') ? ' <span class="marca-fija" title="Se permiten fotos">📷</span>' : ''));
+    const fijada = !esPrivilegiado() ? '' : (((s.permanente && s.id !== 'staff' && !s.fija) ? ' <span class="marca-fija" title="Sala fija">📌</span>' : '') + ((s.fotos && s.id !== 'staff') ? ' <span class="marca-fija" title="Se permiten fotos">📷</span>' : '') + ((s.videos && s.id !== 'staff') ? ' <span class="marca-fija" title="Se permiten vídeos">🎬</span>' : ''));
     div.innerHTML = `
       <span>${icono}${escapar(s.nombre)}${fijada} <small>(${s.numUsuarios})</small></span>
     `;
@@ -680,8 +684,15 @@ function renderListaSalas() {
       btnFotos.textContent = '📷';
       btnFotos.className = 'btn-fotos-sala' + (s.fotos ? ' activa' : '');
       btnFotos.title = s.fotos ? 'Quitar el permiso de fotos en esta sala' : 'Permitir fotos en esta sala';
-      btnFotos.addEventListener('click', () => socket.emit('permitirFotos', { salaId: s.id, permitir: !s.fotos }));
+      btnFotos.addEventListener('click', () => socket.emit('permitirFotos', { salaId: s.id, permitir: !s.fotos, tipo: 'fotos' }));
       div.appendChild(btnFotos);
+      const btnVideos = document.createElement('button');
+      btnVideos.type = 'button';
+      btnVideos.textContent = '🎬';
+      btnVideos.className = 'btn-fotos-sala' + (s.videos ? ' activa' : '');
+      btnVideos.title = s.videos ? 'Quitar el permiso de vídeos en esta sala' : 'Permitir vídeos en esta sala';
+      btnVideos.addEventListener('click', () => socket.emit('permitirFotos', { salaId: s.id, permitir: !s.videos, tipo: 'videos' }));
+      div.appendChild(btnVideos);
     }
 
     if (s.puedeCerrar) {
@@ -1166,7 +1177,7 @@ function ocultarSubida() { barraSubida.classList.add('oculto'); }
 function subirVideo(file, destino) {
   if (destino.tipo !== 'sala') { avisar('Los vídeos solo se pueden enviar en las salas, no en los chats privados.'); return; }
   if (!salaActiva) { avisar('Entra en una sala antes de enviar un vídeo.'); return; }
-  if (!salaActivaPermiteFotos()) { avisar('En esta sala no se pueden enviar fotos ni vídeos. Los puede activar un moderador.'); return; }
+  if (!salaActivaPermiteVideos()) { avisar('En esta sala no se pueden enviar vídeos. Los puede activar un moderador.'); return; }
   const extOk = /\.(mp4|mov|webm)$/i.test(file.name);
   if (!(TIPOS_VIDEO_OK.includes(file.type) || (!file.type && extOk))) { avisar('Formato no válido. Se admiten vídeos MP4, MOV y WebM.'); return; }
   if (file.size > MAX_VIDEO_BYTES) { avisar(`El vídeo pesa demasiado (${(file.size / 1048576).toFixed(1).replace('.', ',')} MB). El máximo son 25 MB.`); return; }

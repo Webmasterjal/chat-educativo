@@ -1,0 +1,148 @@
+// guardian.js — cerebro del bot vigilante de La Plaza.
+// Solo ANALIZA texto (no toca la red ni la base de datos): server.js decide qué hacer con el resultado.
+// Ningún filtro automático es perfecto; este usa palabras completas (no trozos), ignora tildes,
+// detecta letras separadas o cambiadas por números (p u t a, p0ta) y distingue insultar a alguien
+// de usar una palabra suelta.
+
+const LEET = { '0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '7': 't', '$': 's', '!': 'i' };
+
+function sinTildes(t) {
+  return String(t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+// Texto "limpio" para comparar: sin tildes, sin signos, letras repetidas reducidas (puuuta -> puta)
+// y letras sueltas pegadas (p u t a -> puta).
+function normalizar(texto) {
+  let t = sinTildes(texto).replace(/@\S+/g, ' ');
+  t = t.replace(/[0134578$!]/g, (c) => LEET[c] || c);
+  t = t.replace(/[^a-zñ]+/g, ' ');
+  t = t.replace(/(.)\1+/g, '$1');
+  const tokens = t.split(' ').filter(Boolean);
+  const salida = [];
+  let corrida = [];
+  const vaciar = () => {
+    if (corrida.length >= 3) salida.push(corrida.join(''));
+    else salida.push(...corrida);
+    corrida = [];
+  };
+  tokens.forEach(tk => { if (tk.length === 1) corrida.push(tk); else { vaciar(); salida.push(tk); } });
+  vaciar();
+  return salida.join(' ');
+}
+
+const colapsar = (s) => s.replace(/(.)\1+/g, '$1');
+
+// Convierte una lista de raíces en una regla de palabra completa con terminaciones habituales
+function reglaPalabras(lista) {
+  const alt = lista.map(p => {
+    const w = colapsar(sinTildes(p));
+    return /[oa]$/.test(w) ? w.slice(0, -1) + '(?:o|a|os|as)' : w + '(?:es|s|a|as)?';
+  }).join('|');
+  return new RegExp('(?:^| )(?:' + alt + ')(?= |$)');
+}
+function reglaFrases(lista) {
+  const alt = lista.map(p => colapsar(sinTildes(p)).replace(/ /g, ' ')).join('|');
+  return new RegExp('(?:^| )(?:' + alt + ')(?= |$)');
+}
+
+// ---------- Listas ----------
+// GRAVE: odio, amenazas, incitar a hacerse daño. El mensaje no se publica y se actúa de inmediato.
+const GRAVE_PALABRAS = ['maricon', 'sudaca', 'negrata', 'mongolo'];
+const GRAVE_FRASES = [
+  'negro de mierda', 'moro de mierda', 'gitano de mierda', 'judio de mierda', 'sudaca de mierda', 'puto negro', 'puto moro', 'puto gitano',
+  'puto judio', 'puta negra', 'puta mora', 'vuelve a tu pais', 'vete a tu pais',
+  'te voy a matar', 'te voy a pegar', 'te voy a reventar', 'te voy a romper', 'te voy a buscar', 'te voy a encontrar', 'te voy a violar',
+  'te voy a partir', 'te mato', 'te reviento', 'te parto', 'te violo', 'te rompo la cara', 'voy a por ti', 'se donde vives', 'se donde trabajas',
+  'ojala te mueras', 'ojala te mueran', 'ojala te mates', 'ojala te mate', 'matate', 'suicidate', 'deberias morir', 'deberias morirte', 'vas a morir',
+  'mereces morir', 'ojala te pase algo'
+];
+// INSULTO: dirigido a alguien o no, siempre es una falta de respeto
+const INSULTO_PALABRAS = ['gilipollas', 'gilipolla', 'imbecil', 'idiota', 'subnormal', 'retrasado', 'estupido', 'cretino', 'capullo',
+  'cabron', 'hdp', 'hijoputa', 'malnacido', 'tarado', 'escoria', 'zorra', 'pedofilo', 'mamon', 'mamona', 'soplapollas', 'gilipuertas', 'cenutrio', 'lameculos', 'comemierda'];
+const INSULTO_FRASES = ['hijo de puta', 'hija de puta', 'hijos de puta', 'tonto de remate', 'tonto del culo', 'tonto del bote', 'vete a la mierda', 'vete a tomar por culo', 'vete a cagar',
+  'anda y que te den', 'que te den', 'que te follen', 'chupame la', 'comeme la', 'tu puta madre', 'la puta que te pario', 'me cago en tu', 'me cago en tus'];
+// GROSERÍA: vulgar pero no dirigida a nadie. Se tapa y puntúa poco.
+const GROSERIA_PALABRAS = ['mierda', 'puta', 'puto'];
+// SUAVE: solo cuenta como insulto si se dice A ALGUIEN ("eres un payaso"), no en frases normales
+const SUAVE_PALABRAS = ['tonto', 'payaso', 'pesado', 'ridiculo', 'patetico', 'ignorante', 'guarro', 'torpe', 'basura', 'bobo', 'inutil', 'asqueroso', 'sinverguenza', 'mentiroso', 'hipocrita', 'cobarde', 'paleto', 'analfabeto', 'desgraciado', 'miserable', 'lamentable'];
+// HOSTIL: choque directo sin insulto
+const HOSTIL_FRASES = ['callate', 'cierra la boca', 'cierra el pico', 'callese', 'largate', 'fuera de aqui', 'no te soporto', 'me das asco', 'das asco', 'das pena', 'das verguenza',
+  'que asco de persona', 'nadie te quiere', 'nadie te ha preguntado', 'a ti nadie te', 'no tienes ni idea', 'te crees muy listo', 'te crees muy lista', 'ni te molestes', 'dejame en paz', 'eres lamentable', 'lamentable eres',
+  'pesado de mierda', 'pesada de mierda'];
+
+const R = {
+  grave: [reglaPalabras(GRAVE_PALABRAS), reglaFrases(GRAVE_FRASES)],
+  insulto: [reglaPalabras(INSULTO_PALABRAS), reglaFrases(INSULTO_FRASES)],
+  groseria: [reglaPalabras(GROSERIA_PALABRAS)],
+  suave: [reglaPalabras(SUAVE_PALABRAS)],
+  hostil: [reglaFrases(HOSTIL_FRASES.map(sinTildes))]
+};
+const DIRIGIDO = /(?:^| )(?:eres|ere|sois|vete|vosotros|vosotras|te|ti)(?= |$)/;
+const SEGUNDA = /(?:^| )(?:eres|ere|sois|vete)(?= |$)/;
+const NEGADO = /(?:^| )(?:no|nunca|ni)(?: \S+){0,2}$/;
+
+function coincide(reglas, norm) {
+  for (const r of reglas) { const m = r.exec(norm); if (m) return m[0].trim(); }
+  return null;
+}
+
+// Puntos: mayúsculas 2 · grosería 2 · hostil 2 · insulto 3 · grave 6
+const PUNTOS = { grave: 6, insulto: 3, hostil: 2, groseria: 2, mayusculas: 2 };
+
+// opciones: { dirigidoA: 'nick' | null }  (si el mensaje responde a alguien o lo menciona)
+// Devuelve { tipo: null|'groseria'|'suave'|'hostil'|'insulto'|'grave', puntos, dirigido, retener, motivo }
+function analizar(texto, opciones = {}) {
+  const original = String(texto || '');
+  const norm = normalizar(original);
+  const hayMencion = /@\S+/.test(original) || !!opciones.dirigidoA;
+  const res = { tipo: null, puntos: 0, dirigido: false, retener: false, motivo: '', termino: '' };
+  if (!norm) return res;
+  const dirigido = hayMencion || DIRIGIDO.test(norm);
+
+  let t = coincide(R.grave, norm);
+  if (t) return { ...res, tipo: 'grave', puntos: PUNTOS.grave, dirigido, retener: true, motivo: 'Amenazas, odio o incitación a hacerse daño', termino: t };
+
+  t = coincide(R.insulto, norm);
+  if (t) return { ...res, tipo: 'insulto', puntos: PUNTOS.insulto, dirigido, retener: false, motivo: 'Insultos y faltas de respeto', termino: t };
+
+  t = coincide(R.groseria, norm);
+  if (t) {
+    // "eres una puta" / "vete a la mierda": dicho A alguien es un insulto
+    if (/(?:^| )(?:eres|ere|sois|vete)(?: \S+){0,3} (?:put|mierd)/.test(norm))
+      return { ...res, tipo: 'insulto', puntos: PUNTOS.insulto, dirigido: true, motivo: 'Insultos y faltas de respeto', termino: t };
+    return { ...res, tipo: 'groseria', puntos: PUNTOS.groseria, dirigido, motivo: 'Lenguaje soez', termino: t };
+  }
+
+  t = coincide(R.hostil, norm);
+  if (t) return { ...res, tipo: 'hostil', puntos: PUNTOS.hostil, dirigido: true, motivo: 'Enfrentamiento con otra persona', termino: t };
+
+  // Palabras suaves ("tonto", "payaso"): solo son insulto si se dicen A alguien ("eres un payaso", "@ana tonta")
+  t = coincide(R.suave, norm);
+  if (t) {
+    const pos = norm.indexOf(t);
+    const antes = norm.slice(0, pos).trim();
+    const negado = NEGADO.test(antes);
+    const dichoATi = new RegExp('(?:^| )(?:eres|ere|sois)(?: \\S+){0,3}$').test(antes) || (SEGUNDA.test(norm) && /(?:^| )(?:eres|ere|sois)(?= |$)/.test(norm));
+    if (!negado && (dichoATi || hayMencion))
+      return { ...res, tipo: 'insulto', puntos: PUNTOS.insulto, dirigido: true, motivo: 'Insultos y faltas de respeto', termino: t };
+  }
+  return res;
+}
+
+// Tapa las palabras ofensivas (palabras completas, con o sin tildes) dejando la primera letra
+function censurar(texto) {
+  const todas = [...GRAVE_PALABRAS, ...INSULTO_PALABRAS, ...GROSERIA_PALABRAS.filter(p => p !== 'joder')];
+  const acento = (p) => p.replace(/[aeiou]/g, v => ({ a: '[aáàä]', e: '[eéèë]', i: '[iíìï]', o: '[oóòö]', u: '[uúùü]' }[v]));
+  const alt = todas.map(acento).join('|');
+  const re = new RegExp('(?<![\\p{L}\\p{N}])(?:' + alt + ')(?:a|o|as|os|es|s)?(?![\\p{L}\\p{N}])', 'giu');
+  let r = String(texto).replace(re, m => m[0] + '*'.repeat(Math.max(m.length - 1, 1)));
+  const frases = [...INSULTO_FRASES.filter(f => /puta|mierda|follen|chupame|comeme|culo|cagar|den$/.test(f)), ...GRAVE_FRASES.filter(f => /mierda|puto|puta/.test(f))];
+  frases.forEach(f => {
+    const patron = f.split(' ').map(w => acento(w)).join('\\s+');
+    const re2 = new RegExp('(?<![\\p{L}\\p{N}])' + patron + '(?![\\p{L}\\p{N}])', 'giu');
+    r = r.replace(re2, m => m[0] + m.slice(1).replace(/[^\s]/g, '*'));
+  });
+  return r;
+}
+
+module.exports = { analizar, normalizar, censurar, PUNTOS };

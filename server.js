@@ -5,6 +5,7 @@ const path = require('path');
 const { MongoClient } = require('mongodb');
 const bcrypt = require('bcryptjs');
 const { crearRecuperacion } = require('./recuperacion');
+const guardian = require('./guardian');
 
 // ---- Fecha y hora en horario de España (Render trabaja en UTC) ----
 const ZONA_HORARIA = 'Europe/Madrid';
@@ -63,7 +64,7 @@ app.post('/subir-video', express.raw({ type: () => true, limit: MAX_TAMANO_VIDEO
   if (obtenerIPDesdeRequest(req) !== obtenerIP(sk)) return fallo(403, 'Tu conexión no es válida. Recarga la página.');
   const sala = salas.get(salaId);
   if (!sala || !sk.data.salasUnidas.has(salaId)) return fallo(403, 'Entra en la sala antes de enviar un vídeo.');
-  if (!salaPermiteFotos(sala)) return fallo(403, 'En esta sala no se pueden enviar fotos ni vídeos. Los puede activar un moderador.');
+  if (!salaPermiteVideos(sala)) return fallo(403, 'En esta sala no se pueden enviar vídeos. Los puede activar un moderador.');
   const buf = req.body;
   if (!Buffer.isBuffer(buf) || !buf.length) return fallo(400, 'El archivo está vacío.');
   if (buf.length > MAX_TAMANO_VIDEO) return fallo(413, 'El vídeo pesa demasiado (máximo 25 MB).');
@@ -264,13 +265,13 @@ const salas = new Map();              // salaId -> { id, nombre, creador, usuari
 // Sala fija, oculta y permanente solo para admin/moderadores. Nadie mas sabe que existe.
 salas.set('staff', {
   id: 'staff', nombre: '👑 Sala Staff', creador: 'sistema',
-  usuarios: new Set(), vacioDesde: null, permanente: true, oculta: true, imagenes: true
+  usuarios: new Set(), vacioDesde: null, permanente: true, oculta: true, imagenes: true, videos: true
 });
 
 // La Plaza: sala fija y pública, punto de encuentro de todo el mundo. No se puede cerrar nunca.
 salas.set('plaza', {
   id: 'plaza', nombre: 'La Plaza', creador: 'sistema',
-  usuarios: new Set(), vacioDesde: null, permanente: true, fija: true, imagenes: false
+  usuarios: new Set(), vacioDesde: null, permanente: true, fija: true, imagenes: false, videos: false
 });
 let adminSocketId = null;
 const moderadores = new Set();        // socketId
@@ -380,10 +381,12 @@ function iconoParaNombre(nombre) {
 
 // ---- Fotos por sala: las salas nuevas NO permiten fotos; las activa el staff. La sala Staff siempre las permite ----
 const salaPermiteFotos = (sala) => !!sala && (sala.id === 'staff' || !!sala.imagenes);
+// Videos: permiso aparte del de fotos (el staff activa cada cosa por separado). La sala Staff siempre permite las dos.
+const salaPermiteVideos = (sala) => !!sala && (sala.id === 'staff' || !!sala.videos);
 function guardarAjustesSala(sala) {
   if (!salasFijasCol) return;
   if (sala.id === 'plaza') {
-    salasFijasCol.updateOne({ _id: 'plaza' }, { $set: { nombre: sala.nombre, imagenes: !!sala.imagenes, soloAjustes: true } }, { upsert: true }).catch(() => {});
+    salasFijasCol.updateOne({ _id: 'plaza' }, { $set: { nombre: sala.nombre, imagenes: !!sala.imagenes, videos: !!sala.videos, soloAjustes: true } }, { upsert: true }).catch(() => {});
   } else if (sala.permanente && !sala.oculta) {
     guardarSalaFija(sala);
   }
@@ -395,15 +398,15 @@ async function cargarSalasFijas() {
   try {
     const docs = await salasFijasCol.find({}).toArray();
     docs.forEach(d => {
-      if (d._id === 'plaza') { const pl = salas.get('plaza'); if (pl) pl.imagenes = !!d.imagenes; return; }
+      if (d._id === 'plaza') { const pl = salas.get('plaza'); if (pl) { pl.imagenes = !!d.imagenes; pl.videos = !!d.videos; } return; }
       if (!d._id || salas.has(d._id)) return;
-      salas.set(d._id, { id: d._id, nombre: d.nombre, icono: d.icono !== undefined ? d.icono : iconoParaNombre(d.nombre), creador: d.creador || 'sistema', imagenes: !!d.imagenes, usuarios: new Set(), vacioDesde: null, permanente: true });
+      salas.set(d._id, { id: d._id, nombre: d.nombre, icono: d.icono !== undefined ? d.icono : iconoParaNombre(d.nombre), creador: d.creador || 'sistema', imagenes: !!d.imagenes, videos: !!d.videos, usuarios: new Set(), vacioDesde: null, permanente: true });
     });
   } catch (e) { console.log('No se pudieron cargar las salas fijas:', e.message); }
 }
 function guardarSalaFija(sala) {
   if (!salasFijasCol) return;
-  salasFijasCol.updateOne({ _id: sala.id }, { $set: { nombre: sala.nombre, icono: sala.icono || '', creador: sala.creador, imagenes: !!sala.imagenes } }, { upsert: true }).catch(() => {});
+  salasFijasCol.updateOne({ _id: sala.id }, { $set: { nombre: sala.nombre, icono: sala.icono || '', creador: sala.creador, imagenes: !!sala.imagenes, videos: !!sala.videos } }, { upsert: true }).catch(() => {});
 }
 function borrarSalaFija(id) {
   if (!salasFijasCol) return;
@@ -447,6 +450,7 @@ function listaSalasPara(socketId) {
       puedeCerrar: !s.oculta && !s.fija && (privilegiado || (esCreadorDeSala(s, socketId) && !s.permanente)),
       puedeFijar: privilegiado && !s.oculta && !s.fija,
       fotos: (privilegiado || dentroDe(s.id)) ? salaPermiteFotos(s) : false,
+      videos: (privilegiado || dentroDe(s.id)) ? salaPermiteVideos(s) : false,
       puedeFotos: privilegiado && !s.oculta
     }));
 }
@@ -661,28 +665,8 @@ function rolDe(socketId) {
   return socketId === adminSocketId ? 'admin' : (moderadores.has(socketId) ? 'moderador' : 'usuario');
 }
 
-// ---- Filtro basico de palabras malsonantes / faltas de respeto ----
-// No es infalible (ningun filtro automatico lo es), pero cubre los casos mas comunes.
-const PALABRAS_PROHIBIDAS = [
-  'gilipollas', 'imbecil', 'idiota', 'subnormal', 'retrasado', 'tonto de remate',
-  'hijo de puta', 'hijoputa', 'cabron', 'cabrona', 'zorra', 'puta', 'puto',
-  'mierda', 'joder te', 'maricon', 'marica', 'negro de mierda', 'sudaca',
-  'nazi', 'pedofilo'
-];
-
-function contieneMalasPalabras(texto) {
-  const t = texto.toLowerCase();
-  return PALABRAS_PROHIBIDAS.some(p => t.includes(p));
-}
-
-function censurar(texto) {
-  let resultado = texto;
-  PALABRAS_PROHIBIDAS.forEach(p => {
-    const regex = new RegExp(p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-    resultado = resultado.replace(regex, m => m[0] + '*'.repeat(Math.max(m.length - 1, 1)));
-  });
-  return resultado;
-}
+// (El filtro de palabras y el analisis de faltas de respeto estan en guardian.js; el bot vigilante, mas abajo.)
+const censurar = guardian.censurar;
 
 // ---- Antispam: maximo de mensajes por usuario en una ventana de tiempo ----
 const LIMITE_MENSAJES = 5;
@@ -705,7 +689,6 @@ let historialBloqueosCol = null;        // cuántas veces se ha bloqueado a una 
 
 const DURACIONES_BLOQUEO_HORAS = [24, 72, 168]; // 1.º bloqueo: 24 h · 2.º: 72 h · 3.º y siguientes: 7 días
 const MOTIVOS_BLOQUEO = ['Falta de respeto', 'Falta de educación', 'Insultos', 'Imágenes no permitidas', 'Spam o publicidad', 'Acoso a otras personas', 'Otro motivo'];
-const MOTIVO_BOT = 'Mensajes repetidos que incumplen las normas (detección automática)';
 
 async function cargarBaneados() {
   if (!baneadosCol) return;
@@ -786,43 +769,154 @@ async function aplicarBloqueo(socketDestino, nickObjetivo, motivoFinal, baneadoP
   return { nivel, horas };
 }
 
-// ---- Bot moderador (aparece como un nick cualquiera, no revela que es automatico) ----
-const NICK_BOT = generarNick();
-const infraccionesPorSocket = new Map(); // socket.id -> array de timestamps de infracciones
-const VENTANA_INFRACCIONES_MS = 10 * 60 * 1000;
-const MAX_INFRACCIONES_ANTES_DE_BANEO = 3;
-const DURACION_BANEO_BOT_MS = 60 * 60 * 1000; // 1 hora
+// ============================================================================================
+// BOT VIGILANTE (incognito): aparece como un nick cualquiera y NO revela que es automatico.
+// - Vigila TODAS las salas menos Staff (esa la llevan administradores y moderadores) y nunca duerme.
+// - Cada persona suma "puntos de conducta" durante 10 minutos (cuenta o conexion, nunca solo por IP):
+//     mayusculas 2 · lenguaje soez 2 · enfrentamiento 2 · insulto 3 · amenaza/odio 6 (el mensaje ni se publica)
+//   · 3 puntos  -> aviso del bot en la sala
+//   · 6 puntos  -> bloqueo: 1.ª vez 1 hora · 2.ª 24 horas · 3.ª y siguientes 72 horas
+//   · El bot actua SIEMPRE, haya staff conectado o no (el staff podria estar distraido); si hay staff, ademas se le avisa.
+// - Su nick cambia cada dia y cada vez que se crea una sala.
+// - Detecta discusiones: si varias personas se cruzan faltas de respeto en la misma sala, el bot interviene.
+// ============================================================================================
+// El nick del bot cambia cada dia y cada vez que se crea una sala, para que no se le pueda localizar
+let nickBotActual = generarNick();
+let diaNickBot = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Madrid' });
+function rotarNickBot() {
+  const usados = new Set(Array.from(usuariosConectados.values()).map(n => String(n).toLowerCase()));
+  let n = generarNick();
+  for (let i = 0; i < 20 && (usados.has(n.toLowerCase()) || n === nickBotActual); i++) n = generarNick();
+  nickBotActual = n;
+  diaNickBot = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Madrid' });
+}
+function nickBot() {
+  if (new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Madrid' }) !== diaNickBot) rotarNickBot();
+  return nickBotActual;
+}
+const BOT_FIRMA = 'Bot vigilante (automatico)'; // lo que se anota en los bloqueos: nunca el nick con el que habla
+const nombreDeSala = (id) => (salas.get(id) ? salas.get(id).nombre : 'sala cerrada');
+const VENTANA_PUNTOS_MS = 10 * 60 * 1000;
+const PUNTOS_AVISO = 3;
+const PUNTOS_BLOQUEO = 6;
+const HORAS_BLOQUEO_BOT = [1, 24, 72];
+const puntosPorPersona = new Map();     // clave de persona -> [{ t, p }]
+const bloqueosDelBot = new Map();       // ip -> [momentos de bloqueos del bot] (para ir subiendo la duracion)
+const ultimoAvisoPublico = new Map();   // clave -> momento del ultimo aviso del bot en la sala
+const ultimaAlertaStaff = new Map();    // clave -> momento de la ultima alerta enviada al staff
+const calorPorSala = new Map();         // salaId -> [{ clave, nick, t }] faltas de respeto recientes
+const ultimaIntervencionSala = new Map(); // salaId -> momento de la ultima intervencion por discusion
+const apercibidosPorDiscusion = new Map(); // clave -> momento en que el bot pidio calma (si repite, suma mas puntos)
+const VENTANA_CALOR_MS = 3 * 60 * 1000;
+const ENFRIAMIENTO_SALA_MS = 3 * 60 * 1000;
+const MOTIVO_BOT = 'Faltas de respeto o enfrentamientos reiterados (detección automática)';
 
 function hayStaffConectado() {
   return !!adminSocketId || moderadores.size > 0;
 }
 
-async function registrarInfraccionYComprobarEscalado(socket, ip, nick) {
-  const ahora = Date.now();
-  const historial = (infraccionesPorSocket.get(socket.id) || []).filter(t => ahora - t < VENTANA_INFRACCIONES_MS);
-  historial.push(ahora);
-  infraccionesPorSocket.set(socket.id, historial);
+const AVISOS_BOT = [
+  (n) => `@${n} vamos a mantener el respeto por aquí 🙏 aquí venimos a pasarlo bien`,
+  (n) => `@${n} ese tono no es el de La Plaza. Educación, respeto y buen humor, por favor 😊`,
+  (n) => `@${n} recuerda las normas: sin insultos ni malas formas. Si sigues, tendré que apartarte del chat`
+];
+const CALMA_BOT = [
+  (a, b) => `${a} y ${b}, parad un momento 🙏 cada uno puede pensar distinto sin faltarse al respeto. Si seguís así, os apartaré del chat`,
+  (a, b) => `Eh, ${a} y ${b}: respiremos hondo 😌 la discusión no merece insultos. Un poco de buen humor y todos tan amigos`
+];
+const elegir = (l) => l[Math.floor(Math.random() * l.length)];
 
-  if (historial.length >= MAX_INFRACCIONES_ANTES_DE_BANEO) {
-    infraccionesPorSocket.delete(socket.id);
-    const expira = Date.now() + DURACION_BANEO_BOT_MS;
-    const datosBot = { expira, motivo: MOTIVO_BOT, nivel: 0 };
-    ipsBaneadasCache.set(ip, datosBot);
-    if (baneadosCol) {
-      try {
-        await baneadosCol.updateOne(
-          { ip },
-          { $set: { nick, baneadoPor: NICK_BOT + ' (automatico)', fecha: new Date(), expira: new Date(expira), motivo: MOTIVO_BOT, nivel: 0, mensajesApelacion: [] } },
-          { upsert: true }
-        );
-      } catch (e) { /* silencioso */ }
-    }
-    socket.emit('estasBaneado', avisoBloqueo(datosBot));
-    socket.disconnect(true);
-    return true;
-  }
-  return false;
+function decirComoBot(salaId, texto) {
+  io.to(salaId).emit('mensajeSala', {
+    salaId, id: 'bot_' + Date.now() + '_' + Math.floor(Math.random() * 1000), nick: nickBot(), rol: 'usuario',
+    registrado: false, tipo: 'texto', texto, hora: horaMadrid()
+  });
 }
+
+// Bloqueo del bot por IP y por cuenta, escalado 1 h -> 24 h -> 72 h. Solo lo ve la persona bloqueada; al staff le queda anotado.
+async function bloquearPorBot(socket, ip, nick, motivo, salaId) {
+  const ahora = Date.now();
+  const previos = (bloqueosDelBot.get(ip) || []).filter(t => ahora - t < 7 * 24 * 60 * 60 * 1000);
+  const horas = HORAS_BLOQUEO_BOT[Math.min(previos.length, HORAS_BLOQUEO_BOT.length - 1)];
+  previos.push(ahora);
+  bloqueosDelBot.set(ip, previos);
+  const expira = ahora + horas * 60 * 60 * 1000;
+  const datos = { expira, motivo, nivel: 0 };
+  const uClave = socket.data.registrado && socket.data.usuario ? socket.data.usuario.toLowerCase() : null;
+  ipsBaneadasCache.set(ip, datos);
+  if (uClave) cuentasBaneadasCache.set(uClave, datos);
+  if (baneadosCol) {
+    try {
+      await baneadosCol.updateOne({ ip }, { $set: { nick, usuarioClave: uClave, baneadoPor: BOT_FIRMA, fecha: new Date(), expira: new Date(expira), motivo, nivel: 0, horas, mensajesApelacion: [] } }, { upsert: true });
+    } catch (e) { /* silencioso */ }
+  }
+  socket.emit('estasBaneado', avisoBloqueo(datos));
+  socket.disconnect(true);
+  const dur = horas === 1 ? '1 hora' : textoDuracion(horas);
+  avisarAlStaff(`🤖 Vigilante: ${nick} bloqueado ${dur} · ${motivo}${salaId ? ' · en "' + nombreDeSala(salaId) + '"' : ''}`);
+}
+
+// Anota conducta inadecuada de una persona y decide: nada, aviso o bloqueo. Devuelve { bloqueado }.
+async function registrarConducta(socket, ip, nick, salaId, { puntos, motivo, tipo, dirigidoA, publico = true }) {
+  if (esModOAdmin(socket.id) || salaId === 'staff') return { bloqueado: false }; // el staff no se vigila; Staff la llevan ellos
+  const ahora = Date.now();
+  const clave = claveDePersona(socket);
+  const staff = hayStaffConectado();
+
+  // Si ya se le pidio calma por una discusion y repite, cuenta mas
+  const apercibido = apercibidosPorDiscusion.get(clave);
+  if (apercibido && ahora - apercibido < 5 * 60 * 1000 && (tipo === 'insulto' || tipo === 'hostil')) puntos += 2;
+
+  const lista = (puntosPorPersona.get(clave) || []).filter(x => ahora - x.t < VENTANA_PUNTOS_MS);
+  lista.push({ t: ahora, p: puntos });
+  puntosPorPersona.set(clave, lista);
+  const total = lista.reduce((a, x) => a + x.p, 0);
+
+  // ---- calor de la sala: discusiones entre varias personas ----
+  if (tipo === 'insulto' || tipo === 'hostil') {
+    const ev = (calorPorSala.get(salaId) || []).filter(x => ahora - x.t < VENTANA_CALOR_MS);
+    ev.push({ clave, nick, t: ahora });
+    calorPorSala.set(salaId, ev);
+    const personas = new Map(); ev.forEach(x => personas.set(x.clave, x.nick));
+    if (personas.size >= 2 && ev.length >= 3 && ahora - (ultimaIntervencionSala.get(salaId) || 0) > ENFRIAMIENTO_SALA_MS) {
+      ultimaIntervencionSala.set(salaId, ahora);
+      const nombres = Array.from(personas.values()).slice(0, 3);
+      Array.from(personas.keys()).forEach(k => apercibidosPorDiscusion.set(k, ahora));
+      if (staff) avisarAlStaff(`⚠️ Posible discusión en "${nombreDeSala(salaId)}" entre ${nombres.join(', ')}. El bot ha pedido calma.`);
+      decirComoBot(salaId, elegir(CALMA_BOT)(`@${nombres[0]}`, `@${nombres[1]}`));
+    }
+  }
+
+  // ---- amenaza / odio o suma de puntos: bloqueo (el bot actua aunque haya staff conectado, por si esta distraido) ----
+  if (total >= PUNTOS_BLOQUEO || tipo === 'grave') {
+    puntosPorPersona.delete(clave);
+    calorPorSala.forEach((l, k) => calorPorSala.set(k, l.filter(x => x.clave !== clave))); // quien se bloquea ya no cuenta en la discusion
+    await bloquearPorBot(socket, ip, nick, motivo || MOTIVO_BOT, salaId); // avisa al staff y lo deja anotado
+    return { bloqueado: true };
+  }
+
+  // ---- aviso ----
+  if (total >= PUNTOS_AVISO) {
+    if (staff && ahora - (ultimaAlertaStaff.get(clave) || 0) > 5 * 60 * 1000) {
+      ultimaAlertaStaff.set(clave, ahora);
+      avisarAlStaff(`🤖 Vigilante: ${nick} está faltando al respeto en "${nombreDeSala(salaId)}" (${motivo}). El bot le ha avisado.`);
+    }
+    if (publico && ahora - (ultimoAvisoPublico.get(clave) || 0) > 60 * 1000) {
+      ultimoAvisoPublico.set(clave, ahora);
+      decirComoBot(salaId, elegir(AVISOS_BOT)(nick));
+    }
+  }
+  return { bloqueado: false };
+}
+setInterval(() => {
+  const ahora = Date.now();
+  puntosPorPersona.forEach((l, k) => { if (!l.some(x => ahora - x.t < VENTANA_PUNTOS_MS)) puntosPorPersona.delete(k); });
+  ultimoAvisoPublico.forEach((t, k) => { if (ahora - t > 10 * 60 * 1000) ultimoAvisoPublico.delete(k); });
+  ultimaAlertaStaff.forEach((t, k) => { if (ahora - t > 30 * 60 * 1000) ultimaAlertaStaff.delete(k); });
+  apercibidosPorDiscusion.forEach((t, k) => { if (ahora - t > 10 * 60 * 1000) apercibidosPorDiscusion.delete(k); });
+  calorPorSala.forEach((l, k) => { if (!l.some(x => ahora - x.t < VENTANA_CALOR_MS)) calorPorSala.delete(k); });
+  bloqueosDelBot.forEach((l, k) => { if (!l.some(t => ahora - t < 7 * 24 * 60 * 60 * 1000)) bloqueosDelBot.delete(k); });
+}, 60 * 1000).unref();
 
 // ---- Mensajes repetidos: no se permite repetir el mismo texto (seguido ni pasado un rato) ----
 const REPETICION_VENTANA_MS = 5 * 60 * 1000;   // se cuentan las veces que UNA MISMA PERSONA dice la misma frase en estos minutos
@@ -868,7 +962,7 @@ function emisorAutomatico() {
   if (adminSocketId && usuariosConectados.get(adminSocketId)) return { nick: usuariosConectados.get(adminSocketId), rol: 'admin', registrado: true };
   const idMod = Array.from(moderadores).find(id => usuariosConectados.get(id));
   if (idMod) return { nick: usuariosConectados.get(idMod), rol: 'moderador', registrado: true };
-  return { nick: NICK_BOT, rol: 'usuario', registrado: false };
+  return { nick: nickBot(), rol: 'usuario', registrado: false };
 }
 setInterval(() => {
   const ahora = Date.now();
@@ -1231,7 +1325,7 @@ io.on('connection', (socket) => {
       return;
     }
     const id = 'sala_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
-    const sala = { id, nombre: nombreLimpio, imagenes: false, icono: iconoParaNombre(nombreLimpio), creador: usuariosConectados.get(socket.id), creadorId: claveCreador(socket), usuarios: new Set(), vacioDesde: null, permanente: privilegiado, ultimaActividad: Date.now() };
+    const sala = { id, nombre: nombreLimpio, imagenes: false, videos: false, icono: iconoParaNombre(nombreLimpio), creador: usuariosConectados.get(socket.id), creadorId: claveCreador(socket), usuarios: new Set(), vacioDesde: null, permanente: privilegiado, ultimaActividad: Date.now() };
     salas.set(id, sala);
     if (sala.permanente) guardarSalaFija(sala);
     // Quien la crea entra directamente; el staff conectado (admin y moderadores) tambien, para tenerla controlada
@@ -1243,20 +1337,24 @@ io.on('connection', (socket) => {
     io.emit('usuariosDeSala', { salaId: id, usuarios: usuariosDeSala(sala) });
     const totalAhora = Array.from(salas.values()).filter(x => !x.oculta && !x.fija).length;
     const esLaUltima = totalAhora >= MAX_SALAS;
+    rotarNickBot(); // cada sala nueva, el bot cambia de nick
     io.emit('sistema', { texto: `${usuariosConectados.get(socket.id)} ha creado la sala "${nombreLimpio}"` + (esLaUltima ? ` · Ya hay ${MAX_SALAS} salas: no se podrán crear más hasta que se elimine alguna.` : '') });
     if (esLaUltima) socket.emit('avisoOk', `Has creado la última sala que se puede crear (${MAX_SALAS} de ${MAX_SALAS}). No se podrán crear más hasta que se elimine alguna.`);
   });
 
   // ---- Permitir o quitar las fotos en una sala (solo staff) ----
-  socket.on('permitirFotos', ({ salaId, permitir }) => {
+  socket.on('permitirFotos', ({ salaId, permitir, tipo }) => {
     if (!esModOAdmin(socket.id)) return;
     const sala = salas.get(salaId);
     if (!sala || sala.oculta) return;
-    sala.imagenes = !!permitir;
+    const esVideo = tipo === 'videos';
+    if (esVideo) sala.videos = !!permitir; else sala.imagenes = !!permitir;
     guardarAjustesSala(sala);
     emitirSalasATodos();
     // En silencio: solo el staff recibe la confirmacion; en la sala nadie recibe ningun aviso
-    [adminSocketId, ...moderadores].filter(Boolean).forEach(id => io.to(id).emit('sistema', { texto: sala.imagenes ? `📷 Fotos permitidas en "${sala.nombre}"` : `📷 Fotos desactivadas en "${sala.nombre}"` }));
+    const activo = esVideo ? sala.videos : sala.imagenes;
+    const ico = esVideo ? '🎬 Vídeos' : '📷 Fotos';
+    [adminSocketId, ...moderadores].filter(Boolean).forEach(id => io.to(id).emit('sistema', { texto: activo ? `${ico} permitidos en "${sala.nombre}"` : `${ico} desactivados en "${sala.nombre}"` }));
   });
 
   // ---- Fijar / desfijar una sala (solo staff). Una sala fija no se borra aunque quede vacia ----
@@ -1329,8 +1427,8 @@ io.on('connection', (socket) => {
         socket.emit('error_app', 'No se ha podido publicar el vídeo. Vuelve a intentarlo.');
         return;
       }
-      if (!salaPermiteFotos(sala)) {
-        socket.emit('error_app', 'En esta sala no se pueden enviar fotos ni vídeos. Los puede activar un moderador.');
+      if (!salaPermiteVideos(sala)) {
+        socket.emit('error_app', 'En esta sala no se pueden enviar vídeos. Los puede activar un moderador.');
         return;
       }
       v.usado = true;
@@ -1347,13 +1445,9 @@ io.on('connection', (socket) => {
     if (!imagenDataUrl && esGritando(String(texto || ''))) {
       bloqueadosPorMayus.set(socket.id, Date.now() + BLOQUEO_MAYUS_MS);
       socket.emit('error_app', '🤫 Tómate un respiro antes de responder. Aquí no se grita, evita las mayúsculas.');
-      registrarInfraccionYComprobarEscalado(socket, ip, nick);
-      if (!hayStaffConectado()) {
-        io.to(salaId).emit('mensajeSala', {
-          salaId, id: 'bot_' + Date.now(), nick: NICK_BOT, rol: 'usuario', registrado: false, tipo: 'texto',
-          texto: `@${nick} tómate un respiro antes de responder 🙏 aquí no se grita`, hora
-        });
-      }
+      const rg = await registrarConducta(socket, ip, nick, salaId, { puntos: guardian.PUNTOS.mayusculas, motivo: 'Gritar con mayúsculas', tipo: 'mayusculas', publico: false });
+      if (rg.bloqueado) return;
+      if (salaId !== 'staff') decirComoBot(salaId, `@${nick} tómate un respiro antes de responder 🙏 aquí no se grita`);
       return;
     }
 
@@ -1391,7 +1485,7 @@ io.on('connection', (socket) => {
       const emisor = emisorAutomatico();
       if (avisadoEn && Date.now() - avisadoEn < REPETICION_AVISO_VALIDO_MS) {
         avisosRepeticion.delete(clave);
-        await aplicarBloqueo(socket, nick, 'Spam o publicidad', emisor.rol === 'usuario' ? NICK_BOT + ' (automatico)' : emisor.nick + ' (automatico)');
+        await aplicarBloqueo(socket, nick, 'Spam o publicidad', emisor.rol === 'usuario' ? BOT_FIRMA : emisor.nick + ' (automatico)');
         return;
       }
       avisosRepeticion.set(clave, Date.now());
@@ -1404,9 +1498,25 @@ io.on('connection', (socket) => {
       return;
     }
 
-    if (contieneMalasPalabras(textoLimpio)) {
-      textoLimpio = censurar(textoLimpio);
-      registrarInfraccionYComprobarEscalado(socket, ip, nick);
+    // El bot vigilante analiza todas las salas menos Staff
+    if (salaId !== 'staff') {
+      const an = guardian.analizar(textoLimpio, { dirigidoA: respuesta ? respuesta.nick : null });
+      if (an.tipo) {
+        if (an.retener) {
+          // Amenazas u odio: el mensaje NO se publica
+          socket.emit('error_app', '🚫 Ese mensaje no se ha publicado: no se permiten amenazas, odio ni incitar a hacerse daño.');
+        } else if (an.tipo === 'groseria') {
+          textoLimpio = censurar(textoLimpio);
+          socket.emit('error_app', '🙏 Cuida el lenguaje: aquí no se permiten palabras soeces.');
+        } else if (an.tipo === 'insulto') {
+          textoLimpio = censurar(textoLimpio);
+          socket.emit('error_app', '🙏 No se permiten insultos ni faltas de respeto.');
+        } else if (an.tipo === 'hostil') {
+          socket.emit('error_app', '🙏 Mantén las formas: evita los enfrentamientos con otras personas.');
+        }
+        const rg = await registrarConducta(socket, ip, nick, salaId, { puntos: an.puntos, motivo: an.motivo, tipo: an.tipo, dirigidoA: respuesta ? respuesta.nick : null });
+        if (rg.bloqueado || an.retener) return;
+      }
     }
 
     const msgId = 'msg_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
