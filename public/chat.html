@@ -90,6 +90,9 @@
         <span class="cab-lema-linea" aria-hidden="true"></span>
       </div>
       <div class="cabecera-derecha">
+        <div class="radio-wrap oculto" id="radioWrap">
+          <button type="button" id="btnRadio" class="btn-radio" aria-haspopup="dialog" aria-expanded="false" title="Radio"><span class="radio-ico" aria-hidden="true">📻</span><span class="radio-txt">Radio</span><span class="radio-eq" aria-hidden="true"><i></i><i></i><i></i></span></button>
+        </div>
         <button type="button" id="btnCabLogin" class="btn-cab-login solo-invitado" title="Iniciar sesión o crear una cuenta"><span class="btn-cab-login-ico">🔑</span><span class="btn-cab-login-txt">Iniciar sesión</span></button>
         <span class="estado" id="estado">
           <span class="estado-punto"></span>
@@ -505,5 +508,6 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="client.js"></script>
+  <script src="radio.js"></script>
 </body>
 </html>
