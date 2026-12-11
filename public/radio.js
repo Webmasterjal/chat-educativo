@@ -11,7 +11,8 @@ const EMISORAS = [
   { id: 'rockfm', nombre: 'Rock FM', etiqueta: 'El rock de siempre y de ahora', url: 'https://rockfm-cope-rrcast.flumotion.com/cope/rockfm-low.mp3' },
   // OJO: la dirección de LOS40 Classic es la que usa su proveedor (Triton/StreamTheWorld), pero no he podido comprobar el nombre exacto: si no suena, avisar.
   { id: 'los40classic', nombre: 'LOS40 Classic', etiqueta: 'Los números 1 de tu vida', url: 'https://playerservices.streamtheworld.com/api/livestream-redirect/LOS40_CLASSIC.mp3' },
-  { id: 'cadena100', nombre: 'Cadena 100', etiqueta: 'La mejor variedad musical', url: null },
+  // OJO: la de Cadena 100 sigue el mismo patrón que la de Rock FM (mismo grupo, COPE), pero no se ha podido comprobar: si no suena, avisar.
+  { id: 'cadena100', nombre: 'Cadena 100', etiqueta: 'La mejor variedad musical', url: 'https://cadena100-cope-rrcast.flumotion.com/cope/cadena100-low.mp3' },
   { id: 'kissfm', nombre: 'Kiss FM', etiqueta: 'Lo mejor de los 80 y los 90 hasta hoy', url: 'https://kissfm.kissfmradio.cires21.com/kissfm.mp3' }
 ];
 
