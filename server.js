@@ -29,13 +29,19 @@ const io = new Server(server, { maxHttpBufferSize: 5 * 1024 * 1024 });
 // Tope de memoria total; si se llena se borra primero lo mas antiguo que ya no se ve, y si aun asi no cabe se pide esperar.
 const LIMITES_MEDIA = { foto: 4 * 1024 * 1024, gif: 8 * 1024 * 1024, video: 25 * 1024 * 1024 };
 const VISIBLE_MEDIA_MS = { foto: 3 * 60 * 1000, gif: 3 * 60 * 1000, video: 5 * 60 * 1000 };
-const COPIA_MEDIA_MS = { foto: 24 * 60 * 60 * 1000, gif: 30 * 60 * 1000, video: 30 * 60 * 1000 };
+const COPIA_MEDIA_MS = { foto: 24 * 60 * 60 * 1000, gif: 15 * 60 * 1000, video: 15 * 60 * 1000 };
+const COPIA_REPORTE_PRIVADO_MS = 30 * 60 * 1000; // archivos de un privado denunciado
+const LIMITE_MEMORIA_PROCESO = 350 * 1024 * 1024;  // si el servidor pasa de esto, se limpia
+const MEMORIA_VUELTA_NORMAL = 300 * 1024 * 1024;
+let memoriaAlta = false;
+const PRIV_MAX_VIDEOS = 3, PRIV_VENTANA_VIDEOS_MS = 10 * 60 * 1000;
 const MAX_MEMORIA_MEDIA = 150 * 1024 * 1024;
 const MAX_FOTOS_RETENIDAS = 40;
 const MAX_SUBIDAS_A_LA_VEZ = 3;
 const mediaMem = new Map(); // id -> { buf, mime, kind, animado, nick, salaId, socketId, fecha, usado, retirado }
 let memoriaMedia = 0;
 let subidasEnCurso = 0;
+const permisosMediaPriv = new Map(); // canalId -> { activo, pidio, videos: [momentos], sugerido }
 
 function esGifAnimado(buf) {
   // Recorre los bloques del GIF y cuenta los fotogramas; con 2 o mas es animado
@@ -88,9 +94,28 @@ function hacerHuecoMedia(bytes) {
   }
   return false;
 }
+function caducaMedia(m, ahora) {
+  if (!m.usado) return ahora - m.fecha > 5 * 60 * 1000;
+  if (m.reportadoEn) return ahora - m.reportadoEn > COPIA_REPORTE_PRIVADO_MS;
+  if (m.canalId) return ahora - m.fecha > VISIBLE_MEDIA_MS[m.kind] + 60 * 1000; // en un privado, sin denuncia, no se guarda copia
+  return ahora - m.fecha > COPIA_MEDIA_MS[m.kind];
+}
+// Vigilante de memoria: cada 20 s mide lo que usa el servidor y, si va justo, borra todo lo que ya no se ve
+function vigilarMemoria() {
+  const rss = process.memoryUsage().rss;
+  if (rss > LIMITE_MEMORIA_PROCESO) {
+    const ahora = Date.now();
+    mediaMem.forEach((m, id) => { if (m.usado && ahora - m.fecha > VISIBLE_MEDIA_MS[m.kind] && !m.reportadoEn) borrarMedia(id); });
+    if (global.gc) global.gc();
+  }
+  const rss2 = process.memoryUsage().rss;
+  if (rss2 > LIMITE_MEMORIA_PROCESO) memoriaAlta = true; else if (rss2 < MEMORIA_VUELTA_NORMAL) memoriaAlta = false;
+  return rss2;
+}
+setInterval(vigilarMemoria, 20 * 1000).unref();
 setInterval(() => {
   const ahora = Date.now();
-  mediaMem.forEach((m, id) => { if (ahora - m.fecha > COPIA_MEDIA_MS[m.kind] || (!m.usado && ahora - m.fecha > 5 * 60 * 1000)) borrarMedia(id); });
+  mediaMem.forEach((m, id) => { if (caducaMedia(m, ahora)) borrarMedia(id); });
   const fotos = Array.from(mediaMem.entries()).filter(([, m]) => m.kind === 'foto' && m.usado).sort((a, b) => a[1].fecha - b[1].fecha);
   while (fotos.length > MAX_FOTOS_RETENIDAS) borrarMedia(fotos.shift()[0]);
 }, 30 * 1000).unref();
@@ -119,22 +144,34 @@ app.post('/subir-archivo', limitarSubidas, express.raw({ type: () => true, limit
   const salaId = String(req.query.sala || '');
   if (!sk || !sk.data.dentro) return fallo(403, 'Tu conexión no es válida. Recarga la página.');
   if (obtenerIPDesdeRequest(req) !== obtenerIP(sk)) return fallo(403, 'Tu conexión no es válida. Recarga la página.');
-  const sala = salas.get(salaId);
-  if (!sala || !sk.data.salasUnidas.has(salaId)) return fallo(403, 'Entra en la sala antes de enviar un archivo.');
+  const canalId = String(req.query.canal || '');
+  const sala = canalId ? null : salas.get(salaId);
+  const estadoPriv = canalId ? permisosMediaPriv.get(canalId) : null;
+  if (canalId) {
+    if (!sk.rooms.has(canalId)) return fallo(403, 'Este chat privado ya no existe.');
+    if (!estadoPriv || !estadoPriv.activo) return fallo(403, 'En este privado no están permitidas las fotos ni los vídeos. Los dos tenéis que aceptarlo.');
+  } else if (!sala || !sk.data.salasUnidas.has(salaId)) return fallo(403, 'Entra en la sala antes de enviar un archivo.');
+  if (memoriaAlta || process.memoryUsage().rss > LIMITE_MEMORIA_PROCESO) return fallo(503, 'El servidor está muy ocupado ahora mismo. Inténtalo de nuevo en unos minutos.');
   const buf = req.body;
   if (!Buffer.isBuffer(buf) || !buf.length) return fallo(400, 'El archivo está vacío.');
   const tipo = detectarMedia(buf);
   if (!tipo) return fallo(415, 'Formato no válido. Se admiten fotos (JPG, PNG, WebP, GIF) y vídeos MP4, MOV y WebM.');
   const limite = tipo.kind === 'gif' ? LIMITES_MEDIA.gif : LIMITES_MEDIA[tipo.kind];
   if (buf.length > limite) return fallo(413, `Pesa demasiado: ${tipo.kind === 'video' ? 'los vídeos' : tipo.kind === 'gif' ? 'los GIF' : 'las fotos'} pueden llegar a ${Math.round(limite / 1048576)} MB.`);
-  const permitido = tipo.kind === 'video' ? salaPermiteVideos(sala) : salaPermiteFotos(sala);
+  if (canalId && tipo.kind === 'video') {
+    const ahoraV = Date.now();
+    estadoPriv.videos = estadoPriv.videos.filter(t => ahoraV - t < PRIV_VENTANA_VIDEOS_MS);
+    if (estadoPriv.videos.length >= PRIV_MAX_VIDEOS) return fallo(429, 'Por seguridad, en un chat privado solo se pueden enviar 3 vídeos cada 10 minutos. Probad con una videollamada.');
+  }
+  const permitido = canalId ? true : (tipo.kind === 'video' ? salaPermiteVideos(sala) : salaPermiteFotos(sala));
   if (!permitido) return fallo(403, tipo.kind === 'video' ? 'En esta sala no se pueden enviar vídeos. Los puede activar un moderador.' : 'En esta sala no se pueden enviar fotos ni GIF. Los puede activar un moderador.');
-  const cupo = tipo.kind === 'video' ? [1, 60 * 1000] : [6, 60 * 1000];
+  const cupo = tipo.kind === 'video' ? (canalId ? [PRIV_MAX_VIDEOS, PRIV_VENTANA_VIDEOS_MS] : [1, 60 * 1000]) : [6, 60 * 1000];
   if (!esModOAdmin(sk.id) && !recuperacion.permitir('media:' + tipo.kind + ':' + sk.id, cupo[0], cupo[1])) return fallo(429, tipo.kind === 'video' ? 'Espera un minuto antes de enviar otro vídeo.' : 'Estás enviando muchos archivos seguidos. Espera un momento.');
   if (!hacerHuecoMedia(buf.length)) return fallo(503, 'Ahora mismo hay muchos archivos en el chat. Inténtalo de nuevo en unos minutos.');
   const id = (tipo.kind === 'video' ? 'vid_' : tipo.kind === 'gif' ? 'gif_' : 'img_') + require('crypto').randomBytes(12).toString('hex');
-  mediaMem.set(id, { buf, mime: tipo.mime, kind: tipo.kind, animado: !!tipo.animado, nick: usuariosConectados.get(sk.id), salaId, socketId: sk.id, fecha: Date.now(), usado: false, retirado: false });
+  mediaMem.set(id, { buf, mime: tipo.mime, kind: tipo.kind, animado: !!tipo.animado, nick: usuariosConectados.get(sk.id), salaId: canalId ? null : salaId, canalId: canalId || null, socketId: sk.id, fecha: Date.now(), usado: false, retirado: false });
   memoriaMedia += buf.length;
+  if (canalId && tipo.kind === 'video') estadoPriv.videos.push(Date.now());
   res.json({ id, kind: tipo.kind, bytes: buf.length });
 });
 
@@ -163,6 +200,10 @@ function servirMedia(m, req, res) {
 app.get('/m/:id', (req, res) => {
   const m = mediaMem.get(String(req.params.id || ''));
   if (!m || !m.usado || m.retirado || Date.now() - m.fecha > VISIBLE_MEDIA_MS[m.kind] + 15000) return res.status(404).end();
+  if (m.canalId) {
+    const sk = io.sockets.sockets.get(String(req.query.sid || ''));
+    if (!sk || !sk.rooms.has(m.canalId) || obtenerIPDesdeRequest(req) !== obtenerIP(sk)) return res.status(404).end();
+  }
   servirMedia(m, req, res);
 });
 app.get('/mm/:id', (req, res) => {
@@ -1869,23 +1910,74 @@ io.on('connection', (socket) => {
     });
   });
 
-  socket.on('imagenPrivada', ({ canalId, imagenDataUrl, imagenNombre }) => {
-    if (!socket.rooms.has(canalId)) return;
-    if (!esImagenValida(imagenDataUrl)) { socket.emit('error_app', 'Solo se permiten imagenes (foto o GIF) de hasta 4MB.'); return; }
-    io.to(canalId).emit('imagenPrivada', {
-      canalId, nick: usuariosConectados.get(socket.id), imagenDataUrl, imagenNombre: String(imagenNombre || 'imagen'),
-      hora: horaMadrid()
+  // Las imagenes ya no viajan dentro del mensaje privado: se suben aparte y salen como tarjeta con "Ver"
+  socket.on('imagenPrivada', () => {
+    socket.emit('error_app', 'Recarga la página para poder enviar fotos: la versión que tienes abierta está anticuada.');
+  });
+
+  // ---- Fotos, GIF y videos en un privado: apagado por defecto; hace falta que las DOS personas lo acepten ----
+  function estadoMediaPriv(canalId) {
+    if (!permisosMediaPriv.has(canalId)) permisosMediaPriv.set(canalId, { activo: false, pidio: null, videos: [], sugerido: 0 });
+    return permisosMediaPriv.get(canalId);
+  }
+  socket.on('privadoMediaPedir', ({ canalId }) => {
+    if (typeof canalId !== 'string' || !socket.rooms.has(canalId)) return;
+    const otro = otroDelCanal(canalId);
+    if (!otro) { socket.emit('error_app', 'La otra persona ya no está en el chat.'); return; }
+    const st = estadoMediaPriv(canalId);
+    if (st.activo) return;
+    if (!recuperacion.permitir('mpp:' + socket.id, 5, 10 * 60 * 1000)) { socket.emit('error_app', 'Has pedido el permiso muchas veces seguidas. Espera un poco.'); return; }
+    st.pidio = socket.id;
+    otro.emit('privadoMediaSolicitud', { canalId, de: usuariosConectados.get(socket.id) });
+  });
+  socket.on('privadoMediaResponder', ({ canalId, aceptar }) => {
+    if (typeof canalId !== 'string' || !socket.rooms.has(canalId)) return;
+    const st = permisosMediaPriv.get(canalId);
+    if (!st || !st.pidio || st.pidio === socket.id) return;
+    const pidio = io.sockets.sockets.get(st.pidio);
+    st.pidio = null;
+    if (aceptar) { st.activo = true; st.videos = []; io.to(canalId).emit('privadoMediaEstado', { canalId, activo: true, por: usuariosConectados.get(socket.id) }); }
+    else if (pidio) pidio.emit('privadoMediaEstado', { canalId, activo: false, rechazado: true, por: usuariosConectados.get(socket.id) });
+  });
+  socket.on('privadoMediaQuitar', ({ canalId }) => {
+    if (typeof canalId !== 'string' || !socket.rooms.has(canalId)) return;
+    const st = permisosMediaPriv.get(canalId);
+    if (!st || !st.activo) return;
+    st.activo = false;
+    io.to(canalId).emit('privadoMediaEstado', { canalId, activo: false, por: usuariosConectados.get(socket.id) });
+  });
+  // Publicar un archivo ya subido: cada persona recibe su propia direccion (solo las dos pueden abrirlo)
+  socket.on('mediaPrivada', ({ canalId, mediaId, imagenNombre }) => {
+    if (typeof canalId !== 'string' || !socket.rooms.has(canalId)) return;
+    const st = permisosMediaPriv.get(canalId);
+    const m = mediaMem.get(String(mediaId || ''));
+    if (!st || !st.activo || !m || m.usado || m.socketId !== socket.id || m.canalId !== canalId) { socket.emit('error_app', 'No se ha podido enviar el archivo. Vuelve a intentarlo.'); return; }
+    m.usado = true;
+    m.fecha = Date.now();
+    const tipoMsg = m.kind === 'foto' ? 'imagen' : m.kind;
+    const nick = usuariosConectados.get(socket.id);
+    const ids = Array.from(io.sockets.adapter.rooms.get(canalId) || []);
+    ids.forEach(sid => {
+      const sk = io.sockets.sockets.get(sid);
+      if (sk) sk.emit('mediaPrivada', { canalId, nick, id: String(mediaId), tipo: tipoMsg, mediaUrl: '/m/' + String(mediaId) + '?sid=' + sid, bytes: m.buf.length, imagenNombre: String(imagenNombre || m.kind).slice(0, 80), hora: horaMadrid() });
     });
     const lista = textosPrivados.get(canalId) || [];
-    lista.push({ nick: usuariosConectados.get(socket.id), texto: '[imagen]' });
+    lista.push({ nick, texto: m.kind === 'video' ? '[vídeo]' : m.kind === 'gif' ? '[GIF]' : '[foto]' });
     if (lista.length > 10) lista.shift();
     textosPrivados.set(canalId, lista);
-    // Las imagenes no se guardan: el privado se borra al cerrarse.
+    // Si se mandan vídeos seguidos, se invita a las dos personas a hacer una videollamada (ahorra datos)
+    if (m.kind === 'video') {
+      const ahora = Date.now();
+      const recientes = st.videos.filter(t => ahora - t < PRIV_VENTANA_VIDEOS_MS);
+      if (recientes.length >= 2 && ahora - st.sugerido > 15 * 60 * 1000) { st.sugerido = ahora; io.to(canalId).emit('sugerirVideollamada', { canalId }); }
+    }
   });
 
   function cerrarPrivadoInterno(socketOrigen, canalId, motivo) {
     terminarLlamada(canalId, 'privado_cerrado');
     textosPrivados.delete(canalId);
+    permisosMediaPriv.delete(canalId);
+    mediaMem.forEach((m, id) => { if (m.canalId === canalId && !m.reportadoEn) borrarMedia(id); }); // sin denuncia, no queda nada
     const miNickOrigen = usuariosConectados.get(socketOrigen.id);
     let otroNick = null;
     socketOrigen.data.privados.forEach((c, nick) => { if (c === canalId) otroNick = nick; });
@@ -1913,7 +2005,9 @@ io.on('connection', (socket) => {
     const m = MOTIVOS_REPORTE.includes(motivo) ? motivo : 'Otro motivo';
     const nickOtro = usuariosConectados.get(otro.id);
     const ultimos = (textosPrivados.get(canalId) || []).slice(-8).map(x => `${x.nick}: ${String(x.texto).slice(0, 100)}`).join(' | ');
-    avisarAlStaff((`🚩 PRIVADO · ${yo} denuncia a ${nickOtro} · ${m}` + (ultimos ? ` · Últimos mensajes → ${ultimos}` : '')).slice(0, 900));
+    let adjuntos = 0;
+    mediaMem.forEach((md) => { if (md.canalId === canalId && md.usado) { md.reportadoEn = Date.now(); adjuntos++; } });
+    avisarAlStaff((`🚩 PRIVADO · ${yo} denuncia a ${nickOtro} · ${m}` + (ultimos ? ` · Últimos mensajes → ${ultimos}` : '') + (adjuntos ? ` · ${adjuntos} archivo(s) adjunto(s) conservados 30 min en Moderación › Imágenes` : '')).slice(0, 900));
     registrarReporte(nickOtro, yo);
     socket.emit('avisoOk', 'Gracias. Hemos enviado tu denuncia y los últimos mensajes de esta conversación a los moderadores. Nadie más los ha visto.');
   });
@@ -2019,7 +2113,8 @@ io.on('connection', (socket) => {
   socket.on('pedirImagenes', () => {
     if (!esModOAdmin(socket.id)) return;
     const lista = Array.from(mediaMem.entries()).filter(([, m]) => m.usado)
-      .map(([id, m]) => ({ id, nick: m.nick, sala: nombreDeSala(m.salaId), salaId: m.salaId, fecha: m.fecha, video: m.kind === 'video', gif: m.kind === 'gif' }))
+      .filter(([, m]) => !m.canalId || m.reportadoEn)
+      .map(([id, m]) => ({ id, nick: m.nick, sala: m.canalId ? 'Privado denunciado' : nombreDeSala(m.salaId), salaId: m.salaId, fecha: m.fecha, video: m.kind === 'video', gif: m.kind === 'gif' }))
       .sort((a, b) => b.fecha - a.fecha);
     socket.emit('listaImagenes', lista);
   });
@@ -2027,14 +2122,14 @@ io.on('connection', (socket) => {
     if (!esModOAdmin(socket.id)) return;
     const m = mediaMem.get(String(id));
     if (!m || !m.usado) { socket.emit('error_app', 'Ese archivo ya no está guardado.'); return; }
-    socket.emit('imagenModeracion', { id: String(id), nick: m.nick, sala: nombreDeSala(m.salaId), salaId: m.salaId, fecha: m.fecha, kind: m.kind, url: `/mm/${String(id)}?sid=${socket.id}` });
+    socket.emit('imagenModeracion', { id: String(id), nick: m.nick, sala: m.canalId ? 'Privado denunciado' : nombreDeSala(m.salaId), salaId: m.salaId, fecha: m.fecha, kind: m.kind, url: `/mm/${String(id)}?sid=${socket.id}` });
   });
 
   // ---- Diagnóstico de cómo ve el servidor la conexión del admin (para revisar el bloqueo por IP) ----
   socket.on('diagnosticoIP', () => {
     if (socket.id !== adminSocketId) return;
     const h = socket.handshake.headers;
-    socket.emit('diagnosticoIP', { detectada: obtenerIP(socket), cf: h['cf-connecting-ip'] || null, xff: h['x-forwarded-for'] || null, directa: socket.handshake.address || null });
+    socket.emit('diagnosticoIP', { memoriaMB: Math.round(process.memoryUsage().rss / 1048576), archivosMB: Math.round(memoriaMedia / 1048576), archivos: mediaMem.size, memoriaAlta, detectada: obtenerIP(socket), cf: h['cf-connecting-ip'] || null, xff: h['x-forwarded-for'] || null, directa: socket.handshake.address || null });
   });
 
   socket.on('pedirEquipo', async () => {

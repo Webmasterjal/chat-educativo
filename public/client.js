@@ -471,10 +471,16 @@ function renderMensajesPrivadoCentro(p, conservarScrollEn) {
     }
     const div = document.createElement('div');
     div.className = 'mensaje' + (m.nick === miNick ? ' propio' : '');
-    const cuerpo = m.tipo === 'imagen'
-      ? `<img class="imagen-chat" src="${m.imagenDataUrl}" alt="Imagen privada">`
-      : `<div class="texto">${escapar(m.texto)}</div>`;
+    if (m.tipo === 'aviso') {
+      div.className = 'sistema';
+      div.textContent = m.texto;
+      chat.appendChild(div);
+      return;
+    }
+    const esMediaPriv = m.tipo === 'imagen' || m.tipo === 'gif' || m.tipo === 'video';
+    const cuerpo = esMediaPriv ? htmlTarjetaMedia(m) : `<div class="texto">${escapar(m.texto)}</div>`;
     div.innerHTML = `<div class="nick" style="color:${colorDeNick(m.nick)}">${escapar(m.nick)}</div>${cuerpo}<div class="hora">${m.hora}</div>`;
+    if (esMediaPriv) enlazarTarjetaMedia(div, m);
     chat.appendChild(div);
   });
   chat.scrollTop = conservarScrollEn !== undefined ? conservarScrollEn : chat.scrollHeight;
@@ -486,6 +492,32 @@ const MEDIA_INFO = {
   gif: { ico: '🎞️', nombre: 'GIF animado', min: 3 },
   video: { ico: '🎬', nombre: 'Vídeo', min: 5 }
 };
+// Tarjeta "Ver / Ocultar" reutilizable (privados)
+function htmlTarjetaMedia(item) {
+  const info = MEDIA_INFO[item.tipo];
+  if (item.eliminada) return `<p class="imagen-eliminada">🕒 Retirado tras ${info.min} minutos</p>`;
+  const abierto = mediaAbierta.has(item.id);
+  return `<div class="media-tarjeta"><span class="media-ico" aria-hidden="true">${info.ico}</span><span class="media-info"><b>${info.nombre}</b><small>${formatoPeso(item.bytes)}</small></span><button type="button" class="media-btn">${abierto ? 'Ocultar' : 'Ver'}</button></div><div class="media-hueco"></div>`;
+}
+function enlazarTarjetaMedia(div, item) {
+  if (item.eliminada) return;
+  const info = MEDIA_INFO[item.tipo];
+  div.querySelector('.media-btn').addEventListener('click', () => {
+    if (mediaAbierta.has(item.id)) { mediaAbierta.delete(item.id); descartarVideoCache(item.id); }
+    else mediaAbierta.add(item.id);
+    renderMensajes();
+  });
+  if (!mediaAbierta.has(item.id)) return;
+  const hueco = div.querySelector('.media-hueco');
+  if (item.tipo === 'video') { hueco.appendChild(elementoVideo(item)); return; }
+  const im = document.createElement('img');
+  im.className = 'imagen-chat';
+  im.alt = `${info.nombre} enviado por ${item.nick}`;
+  im.onload = () => { if (chat.scrollHeight - chat.scrollTop - chat.clientHeight < im.clientHeight + 200) chat.scrollTop = chat.scrollHeight; };
+  im.onerror = () => { hueco.textContent = '🕒 Ya no está disponible'; hueco.className = 'media-hueco imagen-eliminada'; };
+  im.src = item.mediaUrl;
+  hueco.appendChild(im);
+}
 const mediaAbierta = new Set(); // mensajes cuyo contenido la persona ha decidido ver
 function formatoPeso(b) {
   const n = Number(b) || 0;
@@ -1197,9 +1229,11 @@ function tipoDeArchivo(file) {
 }
 
 // Foto, GIF o video para una SALA: se sube aparte y en el chat sale una tarjeta con "Ver"
-function subirArchivoSala(file, tipo) {
-  if (!salaActiva) { avisar('Entra en una sala antes de enviar un archivo.'); return; }
-  if (tipo === 'video' ? !salaActivaPermiteVideos() : !salaActivaPermiteFotos()) {
+function subirArchivoSala(file, tipo, canalPriv) {
+  if (canalPriv) {
+    if (!privados[canalPriv] || !privados[canalPriv].mediaActiva) { avisar('Para enviar fotos, GIFs o vídeos en este chat privado, pulsa «Permitir fotos y vídeos» (la otra persona tiene que aceptar).'); return; }
+  } else if (!salaActiva) { avisar('Entra en una sala antes de enviar un archivo.'); return; }
+  if (!canalPriv && (tipo === 'video' ? !salaActivaPermiteVideos() : !salaActivaPermiteFotos())) {
     avisar(tipo === 'video' ? 'En esta sala no se pueden enviar vídeos. Los puede activar un moderador.' : 'En esta sala no se pueden enviar fotos ni GIF. Los puede activar un moderador.');
     return;
   }
@@ -1211,13 +1245,13 @@ function subirArchivoSala(file, tipo) {
     return;
   }
   if (subiendoArchivo) { avisar('Ya se está subiendo un archivo. Espera a que termine.'); return; }
-  const salaDestino = salaActiva;
-  const respuestaId = (respondiendoA && respondiendoA.salaId === salaDestino) ? respondiendoA.id : undefined;
+  const salaDestino = canalPriv ? null : salaActiva;
+  const respuestaId = (!canalPriv && respondiendoA && respondiendoA.salaId === salaDestino) ? respondiendoA.id : undefined;
   const etiqueta = tipo === 'video' ? 'vídeo' : tipo === 'gif' ? 'GIF' : 'foto';
   subiendoArchivo = true;
   mostrarSubida(`Subiendo ${etiqueta}… 0 %`, 0);
   const xhr = new XMLHttpRequest();
-  xhr.open('POST', `/subir-archivo?sid=${encodeURIComponent(socket.id)}&sala=${encodeURIComponent(salaDestino)}`);
+  xhr.open('POST', canalPriv ? `/subir-archivo?sid=${encodeURIComponent(socket.id)}&canal=${encodeURIComponent(canalPriv)}` : `/subir-archivo?sid=${encodeURIComponent(socket.id)}&sala=${encodeURIComponent(salaDestino)}`);
   xhr.setRequestHeader('Content-Type', 'application/octet-stream');
   xhr.upload.onprogress = (e) => {
     if (!e.lengthComputable) return;
@@ -1232,8 +1266,8 @@ function subirArchivoSala(file, tipo) {
     let datos = {};
     try { datos = JSON.parse(xhr.responseText); } catch (e) { /* respuesta sin formato */ }
     if (xhr.status === 200 && datos.id) {
-      socket.emit('mensajeSala', { salaId: salaDestino, mediaId: datos.id, imagenNombre: file.name, respuestaAId: respuestaId });
-      limpiarRespuesta();
+      if (canalPriv) socket.emit('mediaPrivada', { canalId: canalPriv, mediaId: datos.id, imagenNombre: file.name });
+      else { socket.emit('mensajeSala', { salaId: salaDestino, mediaId: datos.id, imagenNombre: file.name, respuestaAId: respuestaId }); limpiarRespuesta(); }
     } else {
       avisar(datos.error || 'No se ha podido subir el archivo.');
     }
@@ -1246,12 +1280,8 @@ function manejarArchivoSeleccionado(file, destino) {
   const tipo = tipoDeArchivo(file);
   if (!tipo) { avisar('Solo se permiten fotos, GIFs (también animados) o vídeos MP4, MOV y WebM.'); return; }
   if (destino.tipo === 'sala') { subirArchivoSala(file, tipo); return; }
-  // Chats privados: solo fotos y GIF pequeños, como siempre (los vídeos no)
-  if (tipo === 'video') { avisar('Los vídeos solo se pueden enviar en las salas, no en los chats privados.'); return; }
-  if (file.size > 4 * 1024 * 1024) { avisar('La imagen pesa demasiado (máximo 4 MB).'); return; }
-  const lector = new FileReader();
-  lector.onload = () => socket.emit('imagenPrivada', { canalId: destino.canalId, imagenDataUrl: lector.result, imagenNombre: file.name });
-  lector.readAsDataURL(file);
+  // Chats privados: solo si las dos personas han aceptado el permiso
+  subirArchivoSala(file, tipo, destino.canalId);
 }
 
 btnAdjuntar.addEventListener('click', () => inputArchivo.click());
@@ -1375,16 +1405,16 @@ function recibirPrivado(canalId, mensaje) {
   const p = privados[canalId];
   if (!p) return;
   mensaje._seq = ++secuenciaMsgs;
-  if (mensaje.nick !== miNick && !enVista(canalId)) marcarNoLeido(canalId, mensaje._seq);
+  if (mensaje.tipo !== 'aviso' && mensaje.nick !== miNick && !enVista(canalId)) marcarNoLeido(canalId, mensaje._seq);
   p.mensajes.push(mensaje);
   if (canalId === privadoActivo) {
     const alFinal = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
     renderMensajes((alFinal || mensaje.nick === miNick) ? undefined : chat.scrollTop);
-  } else if (mensaje.nick !== miNick) {
+  } else if (mensaje.tipo !== 'aviso' && mensaje.nick !== miNick) {
     p.sinLeer = (p.sinLeer || 0) + 1;
     renderPestañas();
   }
-  if (mensaje.nick !== miNick) avisarMensajePrivadoNuevo();
+  if (mensaje.tipo !== 'aviso' && mensaje.nick !== miNick) avisarMensajePrivadoNuevo();
 }
 
 socket.on('mensajePrivado', ({ canalId, nick, texto, hora }) => {
@@ -1768,6 +1798,75 @@ function crearConexion(canalId, stream) {
   }, 30000);
   return pc;
 }
+
+const CONDICIONES_MEDIA_PRIV =
+  'Fotos, GIFs y vídeos en este chat privado:\n\n' +
+  '• Es totalmente VOLUNTARIO y solo para personas mayores de 18 años. Nadie está obligado a enviar ni a recibir nada.\n' +
+  '• Nada se abre solo: cada archivo llega con el botón «Ver» sin pulsar. Quien lo pulsa lo hace bajo su propia responsabilidad.\n' +
+  '• Por seguridad, solo se pueden enviar 3 vídeos cada 10 minutos en este chat.\n' +
+  '• Cualquiera de los dos puede quitar el permiso cuando quiera.\n' +
+  '• Si alguien denuncia el chat, los archivos de los últimos minutos se conservan 30 minutos para que moderación los revise.';
+const btnMediaPriv = document.getElementById('btnMediaPriv');
+function pintarMediaPriv() {
+  const p = privadoActual();
+  if (!p || document.body.dataset.vista !== 'chat') return;
+  btnMediaPriv.disabled = !p.conectado;
+  btnMediaPriv.textContent = p.mediaActiva ? '📷 Fotos y vídeos: activados · quitar' : (p.mediaPidiendo ? '📷 Esperando respuesta…' : '📷 Permitir fotos y vídeos');
+}
+setInterval(pintarMediaPriv, 500);
+btnMediaPriv.addEventListener('click', async () => {
+  const p = privadoActual();
+  if (!p || !privadoActivo) return;
+  const canalId = privadoActivo;
+  if (p.mediaActiva) {
+    if (await confirmar('¿Quitar el permiso de fotos, GIFs y vídeos en este chat? Dejaréis de poder enviaros archivos.', { titulo: '📷 Fotos y vídeos', aceptar: 'Quitar permiso' })) socket.emit('privadoMediaQuitar', { canalId });
+    return;
+  }
+  if (p.mediaPidiendo) return;
+  const ok = await confirmar(`Vas a pedirle a ${p.conNick} permiso para enviaros fotos, GIFs y vídeos. Solo se activará si acepta.\n\n${CONDICIONES_MEDIA_PRIV}`, { titulo: '📷 Fotos y vídeos en privado', aceptar: 'Pedir permiso' });
+  if (!ok || !privados[canalId]) return;
+  privados[canalId].mediaPidiendo = true;
+  socket.emit('privadoMediaPedir', { canalId });
+  setTimeout(() => { if (privados[canalId]) privados[canalId].mediaPidiendo = false; }, 60 * 1000);
+});
+function avisoEnPrivado(canalId, texto) {
+  if (privados[canalId]) recibirPrivado(canalId, { tipo: 'aviso', nick: '', texto, hora: '' });
+}
+socket.on('privadoMediaSolicitud', async ({ canalId, de }) => {
+  if (!privados[canalId]) return;
+  const ok = await confirmar(`${de} quiere activar el envío de fotos, GIFs y vídeos en vuestro chat privado. Puedes decir que no sin dar explicaciones.\n\n${CONDICIONES_MEDIA_PRIV}`, { titulo: '📷 Fotos y vídeos en privado', aceptar: 'Aceptar' });
+  socket.emit('privadoMediaResponder', { canalId, aceptar: !!ok });
+});
+socket.on('privadoMediaEstado', ({ canalId, activo, rechazado, por }) => {
+  const p = privados[canalId];
+  if (!p) return;
+  p.mediaPidiendo = false;
+  p.mediaActiva = !!activo;
+  if (activo) avisoEnPrivado(canalId, '📷 Fotos, GIFs y vídeos activados (voluntario, solo mayores de 18). Cada archivo llega con el botón «Ver» sin pulsar y verlo es responsabilidad de quien lo pulsa. Por seguridad, solo se pueden enviar 3 vídeos cada 10 minutos.');
+  else if (rechazado) avisoEnPrivado(canalId, `📷 ${por} ha preferido no activar las fotos y los vídeos.`);
+  else avisoEnPrivado(canalId, `📷 ${por} ha quitado el permiso de fotos y vídeos.`);
+  pintarMediaPriv();
+});
+socket.on('mediaPrivada', ({ canalId, nick, id, tipo, mediaUrl, bytes, imagenNombre, hora }) => {
+  const item = { tipo, nick, id, mediaUrl, bytes, imagenNombre, hora };
+  recibirPrivado(canalId, item);
+  setTimeout(() => {
+    item.eliminada = true;
+    mediaAbierta.delete(id);
+    descartarVideoCache(id);
+    if (privadoActivo === canalId) renderMensajes();
+  }, (tipo === 'video' ? 5 : 3) * 60 * 1000);
+});
+socket.on('sugerirVideollamada', async ({ canalId }) => {
+  if (!privados[canalId] || llamada.estado !== 'idle') return;
+  const ok = await confirmar('Os estáis enviando varios vídeos. Una videollamada es más cómoda y ahorra datos (y al servidor, que es gratuito y limitado). ¿Queréis probar con una videollamada?', { titulo: '📹 ¿Mejor una videollamada?', aceptar: 'Pedir videollamada', cancelar: 'Ahora no' });
+  if (ok && privados[canalId] && llamada.estado === 'idle') {
+    llamada.canalId = canalId;
+    llamada.estado = 'solicitando';
+    socket.emit('llamadaSolicitar', { canalId });
+    pintarLlamada();
+  }
+});
 
 btnLlamada.addEventListener('click', async () => {
   const p = privadoActual();
@@ -2309,6 +2408,8 @@ document.getElementById('btnDiagIP').addEventListener('click', () => socket.emit
 socket.on('diagnosticoIP', (d) => {
   const salida = document.getElementById('salidaDiagIP');
   salida.textContent =
+    `Memoria del servidor: ${d.memoriaMB} MB${d.memoriaAlta ? ' (ALTA: no se aceptan subidas)' : ''}\n` +
+    `Archivos en memoria:   ${d.archivos} (${d.archivosMB} MB)\n` +
     `IP que usa el chat:    ${d.detectada || '—'}\n` +
     `CF-Connecting-IP:      ${d.cf || '—'}\n` +
     `X-Forwarded-For:       ${d.xff || '—'}\n` +
