@@ -22,30 +22,78 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 5 * 1024 * 1024 });
 
-// ---- Videos en las salas (hasta 25 MB) ----
-// Se suben por HTTP (no por el socket) y se guardan solo en la memoria del servidor: se ven 5 minutos en el chat
-// y se conservan 30 minutos para que moderacion pueda revisarlos. Hay un tope de memoria para no saturar Render gratuito.
-const MAX_TAMANO_VIDEO = 25 * 1024 * 1024;
-const MAX_MEMORIA_VIDEOS = 120 * 1024 * 1024;
-const VIDEO_VIDA_MS = 30 * 60 * 1000;
-const videosMem = new Map(); // id -> { buf, mime, nick, salaId, socketId, fecha, usado }
-let memoriaVideos = 0;
-function detectarVideo(buf) {
+// ---- Fotos, GIF y videos en las salas ----
+// Se suben por HTTP (no por el socket) y se guardan SOLO en la memoria del servidor. En el chat sale una tarjeta con el peso y un
+// boton "Ver": quien no pulsa no descarga nada. Limites: foto 4 MB, GIF 8 MB, video 25 MB.
+// Visibles: fotos y GIF 3 min, videos 5 min. Copia para moderacion: fotos 24 h (max. 40), GIF y videos 30 min.
+// Tope de memoria total; si se llena se borra primero lo mas antiguo que ya no se ve, y si aun asi no cabe se pide esperar.
+const LIMITES_MEDIA = { foto: 4 * 1024 * 1024, gif: 8 * 1024 * 1024, video: 25 * 1024 * 1024 };
+const VISIBLE_MEDIA_MS = { foto: 3 * 60 * 1000, gif: 3 * 60 * 1000, video: 5 * 60 * 1000 };
+const COPIA_MEDIA_MS = { foto: 24 * 60 * 60 * 1000, gif: 30 * 60 * 1000, video: 30 * 60 * 1000 };
+const MAX_MEMORIA_MEDIA = 150 * 1024 * 1024;
+const MAX_FOTOS_RETENIDAS = 40;
+const MAX_SUBIDAS_A_LA_VEZ = 3;
+const mediaMem = new Map(); // id -> { buf, mime, kind, animado, nick, salaId, socketId, fecha, usado, retirado }
+let memoriaMedia = 0;
+let subidasEnCurso = 0;
+
+function esGifAnimado(buf) {
+  // Recorre los bloques del GIF y cuenta los fotogramas; con 2 o mas es animado
+  try {
+    let i = 13;
+    if (buf[10] & 0x80) i += 3 * (1 << ((buf[10] & 7) + 1));
+    let frames = 0;
+    while (i < buf.length) {
+      const t = buf[i++];
+      if (t === 0x3B) break;
+      if (t === 0x21) { i++; while (i < buf.length && buf[i] !== 0) i += buf[i] + 1; i++; }
+      else if (t === 0x2C) {
+        frames++;
+        if (frames > 1) return true;
+        const flags = buf[i + 8]; i += 9;
+        if (flags & 0x80) i += 3 * (1 << ((flags & 7) + 1));
+        i++; // tamano minimo del codigo LZW
+        while (i < buf.length && buf[i] !== 0) i += buf[i] + 1;
+        i++;
+      } else break;
+    }
+  } catch (e) { /* si no se puede leer, se trata como imagen fija */ }
+  return false;
+}
+function detectarMedia(buf) {
   if (!buf || buf.length < 16) return null;
-  if (buf[0] === 0x1A && buf[1] === 0x45 && buf[2] === 0xDF && buf[3] === 0xA3) return { mime: 'video/webm', ext: 'webm' };
-  if (buf.slice(4, 8).toString('latin1') === 'ftyp') {
-    const marca = buf.slice(8, 12).toString('latin1');
-    return marca === 'qt  ' ? { mime: 'video/quicktime', ext: 'mov' } : { mime: 'video/mp4', ext: 'mp4' };
-  }
+  if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return { kind: 'foto', mime: 'image/jpeg' };
+  if (buf[0] === 0x89 && buf.slice(1, 4).toString('latin1') === 'PNG') return { kind: 'foto', mime: 'image/png' };
+  if (buf.slice(0, 4).toString('latin1') === 'RIFF' && buf.slice(8, 12).toString('latin1') === 'WEBP') return { kind: 'foto', mime: 'image/webp' };
+  const cab = buf.slice(0, 6).toString('latin1');
+  if (cab === 'GIF87a' || cab === 'GIF89a') return esGifAnimado(buf) ? { kind: 'gif', mime: 'image/gif', animado: true } : { kind: 'foto', mime: 'image/gif' };
+  if (buf[0] === 0x1A && buf[1] === 0x45 && buf[2] === 0xDF && buf[3] === 0xA3) return { kind: 'video', mime: 'video/webm' };
+  if (buf.slice(4, 8).toString('latin1') === 'ftyp') return { kind: 'video', mime: buf.slice(8, 12).toString('latin1') === 'qt  ' ? 'video/quicktime' : 'video/mp4' };
   return null;
 }
-function borrarVideo(id) {
-  const v = videosMem.get(id);
-  if (!v) return;
-  memoriaVideos -= v.buf.length;
-  videosMem.delete(id);
+function borrarMedia(id) {
+  const m = mediaMem.get(id);
+  if (!m) return;
+  memoriaMedia -= m.buf.length;
+  mediaMem.delete(id);
 }
-
+// Intenta hacer sitio: borra lo mas antiguo que ya no esta a la vista. Devuelve false si no cabe.
+function hacerHuecoMedia(bytes) {
+  if (memoriaMedia + bytes <= MAX_MEMORIA_MEDIA) return true;
+  const ahora = Date.now();
+  const caducables = Array.from(mediaMem.entries()).filter(([, m]) => ahora - m.fecha > VISIBLE_MEDIA_MS[m.kind] || (!m.usado && ahora - m.fecha > 2 * 60 * 1000)).sort((x, y) => x[1].fecha - y[1].fecha);
+  for (const [id] of caducables) {
+    borrarMedia(id);
+    if (memoriaMedia + bytes <= MAX_MEMORIA_MEDIA) return true;
+  }
+  return false;
+}
+setInterval(() => {
+  const ahora = Date.now();
+  mediaMem.forEach((m, id) => { if (ahora - m.fecha > COPIA_MEDIA_MS[m.kind] || (!m.usado && ahora - m.fecha > 5 * 60 * 1000)) borrarMedia(id); });
+  const fotos = Array.from(mediaMem.entries()).filter(([, m]) => m.kind === 'foto' && m.usado).sort((a, b) => a[1].fecha - b[1].fecha);
+  while (fotos.length > MAX_FOTOS_RETENIDAS) borrarMedia(fotos.shift()[0]);
+}, 30 * 1000).unref();
 
 app.use((req, res, next) => {
   res.set('Referrer-Policy', 'no-referrer');
@@ -55,52 +103,73 @@ app.use((req, res, next) => {
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.json());
 
-// Subida de un video a una sala: el cuerpo es el archivo tal cual (maximo 25 MB). Despues el cliente lo publica por el socket.
-app.post('/subir-video', express.raw({ type: () => true, limit: MAX_TAMANO_VIDEO + 1024 }), (req, res) => {
+// Subida de un archivo (foto, GIF o video) a una sala: el cuerpo es el archivo tal cual. Despues el cliente lo publica por el socket.
+// Maximo de subidas a la vez en todo el servidor (cada una ocupa memoria mientras llega)
+function limitarSubidas(req, res, next) {
+  if (subidasEnCurso >= MAX_SUBIDAS_A_LA_VEZ) return res.status(503).json({ error: 'Hay varias subidas en marcha. Inténtalo de nuevo en unos segundos.' });
+  subidasEnCurso++;
+  let liberado = false;
+  const liberar = () => { if (!liberado) { liberado = true; subidasEnCurso--; } };
+  res.on('finish', liberar); res.on('close', liberar);
+  next();
+}
+app.post('/subir-archivo', limitarSubidas, express.raw({ type: () => true, limit: LIMITES_MEDIA.video + 1024 }), (req, res) => {
   const fallo = (codigo, error) => res.status(codigo).json({ error });
   const sk = io.sockets.sockets.get(String(req.query.sid || ''));
   const salaId = String(req.query.sala || '');
   if (!sk || !sk.data.dentro) return fallo(403, 'Tu conexión no es válida. Recarga la página.');
   if (obtenerIPDesdeRequest(req) !== obtenerIP(sk)) return fallo(403, 'Tu conexión no es válida. Recarga la página.');
   const sala = salas.get(salaId);
-  if (!sala || !sk.data.salasUnidas.has(salaId)) return fallo(403, 'Entra en la sala antes de enviar un vídeo.');
-  if (!salaPermiteVideos(sala)) return fallo(403, 'En esta sala no se pueden enviar vídeos. Los puede activar un moderador.');
+  if (!sala || !sk.data.salasUnidas.has(salaId)) return fallo(403, 'Entra en la sala antes de enviar un archivo.');
   const buf = req.body;
   if (!Buffer.isBuffer(buf) || !buf.length) return fallo(400, 'El archivo está vacío.');
-  if (buf.length > MAX_TAMANO_VIDEO) return fallo(413, 'El vídeo pesa demasiado (máximo 25 MB).');
-  const tipo = detectarVideo(buf);
-  if (!tipo) return fallo(415, 'Formato no válido. Se admiten vídeos MP4, MOV y WebM.');
-  if (!esModOAdmin(sk.id) && !recuperacion.permitir('video:' + sk.id, 1, 60 * 1000)) return fallo(429, 'Espera un minuto antes de enviar otro vídeo.');
-  if (memoriaVideos + buf.length > MAX_MEMORIA_VIDEOS) return fallo(503, 'Ahora mismo hay muchos vídeos en el chat. Inténtalo de nuevo en unos minutos.');
-  const id = 'vid_' + require('crypto').randomBytes(12).toString('hex');
-  videosMem.set(id, { buf, mime: tipo.mime, nick: usuariosConectados.get(sk.id), salaId, socketId: sk.id, fecha: Date.now(), usado: false });
-  memoriaVideos += buf.length;
-  setTimeout(() => borrarVideo(id), VIDEO_VIDA_MS);
-  res.json({ id });
+  const tipo = detectarMedia(buf);
+  if (!tipo) return fallo(415, 'Formato no válido. Se admiten fotos (JPG, PNG, WebP, GIF) y vídeos MP4, MOV y WebM.');
+  const limite = tipo.kind === 'gif' ? LIMITES_MEDIA.gif : LIMITES_MEDIA[tipo.kind];
+  if (buf.length > limite) return fallo(413, `Pesa demasiado: ${tipo.kind === 'video' ? 'los vídeos' : tipo.kind === 'gif' ? 'los GIF' : 'las fotos'} pueden llegar a ${Math.round(limite / 1048576)} MB.`);
+  const permitido = tipo.kind === 'video' ? salaPermiteVideos(sala) : salaPermiteFotos(sala);
+  if (!permitido) return fallo(403, tipo.kind === 'video' ? 'En esta sala no se pueden enviar vídeos. Los puede activar un moderador.' : 'En esta sala no se pueden enviar fotos ni GIF. Los puede activar un moderador.');
+  const cupo = tipo.kind === 'video' ? [1, 60 * 1000] : [6, 60 * 1000];
+  if (!esModOAdmin(sk.id) && !recuperacion.permitir('media:' + tipo.kind + ':' + sk.id, cupo[0], cupo[1])) return fallo(429, tipo.kind === 'video' ? 'Espera un minuto antes de enviar otro vídeo.' : 'Estás enviando muchos archivos seguidos. Espera un momento.');
+  if (!hacerHuecoMedia(buf.length)) return fallo(503, 'Ahora mismo hay muchos archivos en el chat. Inténtalo de nuevo en unos minutos.');
+  const id = (tipo.kind === 'video' ? 'vid_' : tipo.kind === 'gif' ? 'gif_' : 'img_') + require('crypto').randomBytes(12).toString('hex');
+  mediaMem.set(id, { buf, mime: tipo.mime, kind: tipo.kind, animado: !!tipo.animado, nick: usuariosConectados.get(sk.id), salaId, socketId: sk.id, fecha: Date.now(), usado: false, retirado: false });
+  memoriaMedia += buf.length;
+  res.json({ id, kind: tipo.kind, bytes: buf.length });
 });
 
-// Si el archivo supera el limite o la peticion llega rota, se responde en formato JSON (no con una pagina de error)
-app.use('/subir-video', (err, req, res, next) => {
-  if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'El vídeo pesa demasiado (máximo 25 MB).' });
-  return res.status(400).json({ error: 'No se ha podido recibir el vídeo.' });
+// Si el archivo supera el limite o la peticion llega rota, se responde en JSON (no con una pagina de error)
+app.use('/subir-archivo', (err, req, res, next) => {
+  if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'El archivo pesa demasiado (máximo 25 MB).' });
+  return res.status(400).json({ error: 'No se ha podido recibir el archivo.' });
 });
 
-// Reproduccion del video (con soporte de "Range", que necesitan Safari/iPhone para poder reproducir)
-app.get('/v/:id', (req, res) => {
-  const v = videosMem.get(String(req.params.id || ''));
-  if (!v || !v.usado) return res.status(404).end();
-  const total = v.buf.length;
-  res.set({ 'Content-Type': v.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=600', 'Content-Disposition': 'inline' });
-  const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''));
-  if (m && (m[1] || m[2])) {
-    let ini = m[1] === '' ? Math.max(total - Number(m[2]), 0) : Number(m[1]);
-    let fin = m[1] === '' || m[2] === '' ? total - 1 : Math.min(Number(m[2]), total - 1);
+// Entrega del archivo (con soporte de "Range", que necesitan Safari/iPhone para reproducir video).
+// /m/ID: para el publico, solo mientras esta a la vista. /mm/ID?sid=...: solo staff, mientras se conserve la copia.
+function servirMedia(m, req, res) {
+  const total = m.buf.length;
+  res.set({ 'Content-Type': m.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store', 'Content-Disposition': 'inline', 'Content-Security-Policy': "default-src 'none'; sandbox" });
+  const r = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''));
+  if (r && (r[1] || r[2])) {
+    const ini = r[1] === '' ? Math.max(total - Number(r[2]), 0) : Number(r[1]);
+    const fin = r[1] === '' || r[2] === '' ? total - 1 : Math.min(Number(r[2]), total - 1);
     if (ini > fin || ini >= total) { res.set('Content-Range', `bytes */${total}`); return res.status(416).end(); }
     res.status(206).set({ 'Content-Range': `bytes ${ini}-${fin}/${total}`, 'Content-Length': fin - ini + 1 });
-    return res.end(v.buf.slice(ini, fin + 1));
+    return res.end(m.buf.slice(ini, fin + 1));
   }
   res.set('Content-Length', total);
-  res.end(v.buf);
+  res.end(m.buf);
+}
+app.get('/m/:id', (req, res) => {
+  const m = mediaMem.get(String(req.params.id || ''));
+  if (!m || !m.usado || m.retirado || Date.now() - m.fecha > VISIBLE_MEDIA_MS[m.kind] + 15000) return res.status(404).end();
+  servirMedia(m, req, res);
+});
+app.get('/mm/:id', (req, res) => {
+  const m = mediaMem.get(String(req.params.id || ''));
+  const sk = io.sockets.sockets.get(String(req.query.sid || ''));
+  if (!m || !m.usado || !sk || !esModOAdmin(sk.id) || obtenerIPDesdeRequest(req) !== obtenerIP(sk)) return res.status(404).end();
+  servirMedia(m, req, res);
 });
 
 // ---- Fotos de perfil aprobadas (solo las autorizadas por el administrador se sirven aqui) ----
@@ -175,12 +244,12 @@ const REACCIONES_PERMITIDAS = ['👍', '❤️', '😂', '😮', '😢', '🙏']
 function recordarMensaje(sala, msg) {
   sala.ultimaActividad = Date.now();
   if (!sala.recientes) sala.recientes = [];
-  const esMedia = msg.tipo === 'imagen' || msg.tipo === 'video';
+  const esMedia = msg.tipo === 'imagen' || msg.tipo === 'gif' || msg.tipo === 'video';
   // "datos" guarda el mensaje de texto tal cual para poder ensenarlo a quien entre despues (las fotos y videos no se guardan en el historial)
   sala.recientes.push({ id: msg.id, nick: msg.nick, tipo: msg.tipo, texto: esMedia ? '' : msg.texto, reacciones: new Map(), datos: esMedia ? null : msg });
   if (sala.recientes.length > MAX_RECIENTES_POR_SALA) sala.recientes.shift();
 }
-const resumenCita = (m) => (m.tipo === 'imagen' ? '📷 Imagen' : (m.tipo === 'video' ? '🎬 Vídeo' : String(m.texto).slice(0, 90)));
+const resumenCita = (m) => (m.tipo === 'imagen' ? '📷 Imagen' : (m.tipo === 'gif' ? '🎞️ GIF' : m.tipo === 'video' ? '🎬 Vídeo' : String(m.texto).slice(0, 90)));
 
 function historialDeSala(sala) {
   return (sala.recientes || []).filter(m => m.datos).slice(-MAX_HISTORIAL_SALA).map(m => {
@@ -1395,7 +1464,7 @@ io.on('connection', (socket) => {
   });
 
   // ---- Mensaje en una sala ----
-  socket.on('mensajeSala', async ({ salaId, texto, imagenDataUrl, imagenNombre, respuestaAId, videoId }) => {
+  socket.on('mensajeSala', async ({ salaId, texto, imagenDataUrl, imagenNombre, respuestaAId, videoId, mediaId }) => {
     const sala = salas.get(salaId);
     if (!sala) return;
     const privilegiado = esModOAdmin(socket.id);
@@ -1420,25 +1489,30 @@ io.on('connection', (socket) => {
     const citada = respuestaAId ? (sala.recientes || []).find(m => m.id === String(respuestaAId)) : null;
     const respuesta = citada ? { id: citada.id, nick: citada.nick, texto: resumenCita(citada) } : null;
 
-    // ---- Video (ya subido por HTTP; aqui solo se publica) ----
-    if (videoId) {
-      const v = videosMem.get(String(videoId));
-      if (!v || v.usado || v.socketId !== socket.id || v.salaId !== salaId) {
-        socket.emit('error_app', 'No se ha podido publicar el vídeo. Vuelve a intentarlo.');
+    // ---- Foto, GIF o video (ya subido por HTTP; aqui solo se publica una tarjeta con "Ver") ----
+    const idMedia = mediaId || videoId;
+    if (idMedia) {
+      const m = mediaMem.get(String(idMedia));
+      if (!m || m.usado || m.socketId !== socket.id || m.salaId !== salaId) {
+        socket.emit('error_app', 'No se ha podido publicar el archivo. Vuelve a intentarlo.');
         return;
       }
-      if (!salaPermiteVideos(sala)) {
-        socket.emit('error_app', 'En esta sala no se pueden enviar vídeos. Los puede activar un moderador.');
+      if (!(m.kind === 'video' ? salaPermiteVideos(sala) : salaPermiteFotos(sala))) {
+        socket.emit('error_app', m.kind === 'video' ? 'En esta sala no se pueden enviar vídeos. Los puede activar un moderador.' : 'En esta sala no se pueden enviar fotos ni GIF. Los puede activar un moderador.');
         return;
       }
-      v.usado = true;
-      const msg = { salaId, id: String(videoId), nick, rol: rolDe(socket.id), registrado: !!socket.data.registrado, tipo: 'video', videoUrl: '/v/' + String(videoId), imagenNombre: String(imagenNombre || 'video').slice(0, 80), hora };
+      m.usado = true;
+      m.fecha = Date.now();
+      const tipoMsg = m.kind === 'foto' ? 'imagen' : m.kind;
+      const msg = { salaId, id: String(idMedia), nick, rol: rolDe(socket.id), registrado: !!socket.data.registrado, tipo: tipoMsg, mediaUrl: '/m/' + String(idMedia), bytes: m.buf.length, imagenNombre: String(imagenNombre || m.kind).slice(0, 80), hora };
       if (respuesta) msg.respuesta = respuesta;
       recordarMensaje(sala, msg);
       io.to(salaId).emit('mensajeSala', msg);
       const espectadores = [adminSocketId, ...moderadores].filter(sid => sid && !sala.usuarios.has(sid));
       espectadores.forEach(sid => io.to(sid).emit('mensajeSala', msg));
-      socket.emit('sistema', { texto: 'Tu vídeo se retira de la vista en 5 minutos. Se guarda una copia unos 30 minutos solo para moderación.' });
+      const mins = m.kind === 'video' ? 5 : 3;
+      const copia = m.kind === 'foto' ? '24 horas' : '30 minutos';
+      socket.emit('sistema', { texto: `Tu ${m.kind === 'video' ? 'vídeo' : m.kind === 'gif' ? 'GIF' : 'foto'} se retira de la vista en ${mins} minutos. Se guarda una copia solo para moderación durante ${copia}.` });
       return;
     }
 
@@ -1452,26 +1526,8 @@ io.on('connection', (socket) => {
     }
 
     if (imagenDataUrl) {
-      if (!salaPermiteFotos(sala)) {
-        socket.emit('error_app', 'En esta sala no se pueden enviar fotos. Las puede activar un moderador.');
-        return;
-      }
-      if (!esImagenValida(imagenDataUrl)) {
-        socket.emit('error_app', 'Solo se permiten imagenes (foto o GIF) de hasta 4MB.');
-        return;
-      }
-      const id = 'img_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
-      imagenesModeracion.set(id, { dataUrl: imagenDataUrl, nick, salaId, fecha: Date.now() });
-      setTimeout(() => imagenesModeracion.delete(id), 24 * 60 * 60 * 1000);
-      while (imagenesModeracion.size > MAX_IMAGENES_RETENIDAS) imagenesModeracion.delete(imagenesModeracion.keys().next().value);
-
-      const msg = { salaId, id, nick, rol: rolDe(socket.id), registrado: !!socket.data.registrado, tipo: 'imagen', imagenDataUrl, imagenNombre: String(imagenNombre || 'imagen'), hora };
-      if (respuesta) msg.respuesta = respuesta;
-      recordarMensaje(sala, msg);
-      io.to(salaId).emit('mensajeSala', msg);
-      const espectadores = [adminSocketId, ...moderadores].filter(sid => sid && !sala.usuarios.has(sid));
-      espectadores.forEach(sid => io.to(sid).emit('mensajeSala', msg));
-      socket.emit('sistema', { texto: 'Tu imagen se retira de la vista en 3 minutos. Se guarda una copia solo para moderacion durante 24h.' });
+      // Las imagenes de las salas ya no viajan dentro del mensaje: se suben aparte (/subir-archivo) para no gastar datos de nadie
+      socket.emit('error_app', 'Recarga la página para poder enviar fotos: la versión que tienes abierta está anticuada.');
       return;
     }
 
@@ -1905,6 +1961,7 @@ io.on('connection', (socket) => {
     if (!esModOAdmin(socket.id)) return;
     if (!salaId || !mensajeId) return;
     { const sl = salas.get(salaId); if (sl && sl.recientes) sl.recientes = sl.recientes.filter(m => m.id !== String(mensajeId)); }
+    { const md = mediaMem.get(String(mensajeId)); if (md) md.retirado = true; } // deja de verse para todos; la copia sigue para moderacion
     if (salaId === 'staff' && notasStaffCol) notasStaffCol.deleteOne({ msgId: String(mensajeId) }).catch(() => {});
     io.to(salaId).emit('mensajeEliminado', { salaId, mensajeId });
     const sala = salas.get(salaId);
@@ -1961,23 +2018,16 @@ io.on('connection', (socket) => {
   const nombreDeSala = (id) => (salas.get(id) ? salas.get(id).nombre : 'sala cerrada');
   socket.on('pedirImagenes', () => {
     if (!esModOAdmin(socket.id)) return;
-    const lista = Array.from(imagenesModeracion.entries())
-      .map(([id, im]) => ({ id, nick: im.nick, sala: nombreDeSala(im.salaId), salaId: im.salaId, fecha: im.fecha }))
-      .concat(Array.from(videosMem.entries()).filter(([, v]) => v.usado)
-        .map(([id, v]) => ({ id, nick: v.nick, sala: nombreDeSala(v.salaId), salaId: v.salaId, fecha: v.fecha, video: true })))
+    const lista = Array.from(mediaMem.entries()).filter(([, m]) => m.usado)
+      .map(([id, m]) => ({ id, nick: m.nick, sala: nombreDeSala(m.salaId), salaId: m.salaId, fecha: m.fecha, video: m.kind === 'video', gif: m.kind === 'gif' }))
       .sort((a, b) => b.fecha - a.fecha);
     socket.emit('listaImagenes', lista);
   });
   socket.on('verImagen', ({ id }) => {
     if (!esModOAdmin(socket.id)) return;
-    const vd = videosMem.get(String(id));
-    if (vd && vd.usado) {
-      socket.emit('imagenModeracion', { id: String(id), nick: vd.nick, sala: nombreDeSala(vd.salaId), salaId: vd.salaId, fecha: vd.fecha, video: '/v/' + String(id) });
-      return;
-    }
-    const im = imagenesModeracion.get(String(id));
-    if (!im) { socket.emit('error_app', 'Esa imagen ya no está guardada.'); return; }
-    socket.emit('imagenModeracion', { id: String(id), nick: im.nick, sala: nombreDeSala(im.salaId), salaId: im.salaId, fecha: im.fecha, dataUrl: im.dataUrl });
+    const m = mediaMem.get(String(id));
+    if (!m || !m.usado) { socket.emit('error_app', 'Ese archivo ya no está guardado.'); return; }
+    socket.emit('imagenModeracion', { id: String(id), nick: m.nick, sala: nombreDeSala(m.salaId), salaId: m.salaId, fecha: m.fecha, kind: m.kind, url: `/mm/${String(id)}?sid=${socket.id}` });
   });
 
   // ---- Diagnóstico de cómo ve el servidor la conexión del admin (para revisar el bloqueo por IP) ----

@@ -1313,3 +1313,21 @@ body.acceso-desde-chat .btn-solo-entrada { display: none; }
 @media (max-width: 400px) {
   .cabecera-derecha .estado { display: none; }
 }
+
+/* Fotos, GIF y vídeos: tarjeta con "Ver" (no se descarga nada hasta pulsar) */
+.media-tarjeta {
+  display: flex; align-items: center; gap: 10px; margin-top: 4px; padding: 8px 10px;
+  border: 1px solid var(--borde); border-radius: 14px; background: var(--fondo); min-width: 210px;
+}
+.mensaje.propio .media-tarjeta { background: rgba(255,255,255,0.14); border-color: rgba(255,255,255,0.35); }
+.media-ico { font-size: 24px; line-height: 1; }
+.media-info { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.media-info b { font-size: 13.5px; }
+.media-info small { font-size: 11.5px; opacity: 0.75; }
+.media-btn {
+  border: 0; cursor: pointer; padding: 7px 14px; border-radius: 999px; font-weight: 800; font-size: 12.5px;
+  background: var(--degradado); color: #fff; box-shadow: 0 3px 10px rgba(76, 111, 255, 0.3);
+}
+.media-btn:hover { filter: brightness(1.08); }
+.media-hueco:empty { display: none; }
+.media-hueco { margin-top: 6px; }

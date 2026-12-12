@@ -481,6 +481,16 @@ function renderMensajesPrivadoCentro(p, conservarScrollEn) {
   if (lim) situarSeparador(separador, lim);
 }
 
+const MEDIA_INFO = {
+  imagen: { ico: '📷', nombre: 'Foto', min: 3 },
+  gif: { ico: '🎞️', nombre: 'GIF animado', min: 3 },
+  video: { ico: '🎬', nombre: 'Vídeo', min: 5 }
+};
+const mediaAbierta = new Set(); // mensajes cuyo contenido la persona ha decidido ver
+function formatoPeso(b) {
+  const n = Number(b) || 0;
+  return n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+}
 // Los videos se reutilizan entre pintados para que no se corte uno que se esté viendo cuando llega otro mensaje
 const videosPintados = new Map(); // id -> elemento <video>
 function elementoVideo(item) {
@@ -496,7 +506,7 @@ function elementoVideo(item) {
     v.addEventListener('loadedmetadata', () => {
       if (chat.scrollHeight - chat.scrollTop - chat.clientHeight < v.clientHeight + 160) chat.scrollTop = chat.scrollHeight;
     });
-    v.src = item.videoUrl;
+    v.src = item.mediaUrl;
     videosPintados.set(item.id, v);
   }
   return v;
@@ -546,39 +556,42 @@ function renderMensajes(conservarScrollEn) {
       return;
     }
 
-    if (item.tipo === 'video') {
+    if (item.tipo === 'imagen' || item.tipo === 'gif' || item.tipo === 'video') {
       div.className = 'mensaje' + (item.nick === miNick ? ' propio' : '');
+      const info = MEDIA_INFO[item.tipo];
+      const abierto = mediaAbierta.has(item.id);
+      const cuerpoMedia = item.eliminada
+        ? `<p class="imagen-eliminada">🕒 Retirado tras ${info.min} minutos</p>`
+        : `<div class="media-tarjeta"><span class="media-ico" aria-hidden="true">${info.ico}</span><span class="media-info"><b>${info.nombre}</b><small>${formatoPeso(item.bytes)}</small></span><button type="button" class="media-btn">${abierto ? 'Ocultar' : 'Ver'}</button></div><div class="media-hueco"></div>`;
       div.innerHTML = `
         <div class="nick" style="color:${colorDeNick(item.nick)}">${miniAvatarHTML(item.nick, item.registrado)}${escapar(item.nick)}</div>
         ${citaHTML(item)}
-        ${item.eliminada ? '<p class="imagen-eliminada">🕒 Vídeo eliminado tras 5 minutos</p>' : '<div class="video-hueco"></div>'}
+        ${cuerpoMedia}
         <div class="hora">${item.hora}</div>
         ${reaccionesHTML(item)}
       `;
       if (!item.eliminada) {
-        const hueco = div.querySelector('.video-hueco');
-        hueco.replaceWith(elementoVideo(item));
+        div.querySelector('.media-btn').addEventListener('click', () => {
+          if (mediaAbierta.has(item.id)) { mediaAbierta.delete(item.id); descartarVideoCache(item.id); }
+          else mediaAbierta.add(item.id);
+          renderMensajes();
+        });
+        if (abierto) {
+          const hueco = div.querySelector('.media-hueco');
+          if (item.tipo === 'video') hueco.appendChild(elementoVideo(item));
+          else {
+            const im = document.createElement('img');
+            im.className = 'imagen-chat';
+            im.alt = `${info.nombre} enviado por ${item.nick}`;
+            im.onload = () => { if (chat.scrollHeight - chat.scrollTop - chat.clientHeight < im.clientHeight + 200) chat.scrollTop = chat.scrollHeight; };
+            im.onerror = () => { hueco.textContent = '🕒 Ya no está disponible'; hueco.className = 'media-hueco imagen-eliminada'; };
+            im.src = item.mediaUrl;
+            hueco.appendChild(im);
+          }
+        }
       }
       div.dataset.msgId = item.id || '';
-      agregarAcciones(div, item, '[vídeo]');
-      chat.appendChild(div);
-      return;
-    }
-
-    if (item.tipo === 'imagen') {
-      div.className = 'mensaje' + (item.nick === miNick ? ' propio' : '');
-      const cuerpoImg = item.eliminada
-        ? '<p class="imagen-eliminada">🕒 Imagen eliminada tras 3 minutos</p>'
-        : `<img class="imagen-chat" src="${item.imagenDataUrl}" alt="Imagen enviada por ${escapar(item.nick)}">`;
-      div.innerHTML = `
-        <div class="nick" style="color:${colorDeNick(item.nick)}">${miniAvatarHTML(item.nick, item.registrado)}${escapar(item.nick)}</div>
-        ${citaHTML(item)}
-        ${cuerpoImg}
-        <div class="hora">${item.hora}</div>
-        ${reaccionesHTML(item)}
-      `;
-      div.dataset.msgId = item.id || '';
-      agregarAcciones(div, item, '[imagen]');
+      agregarAcciones(div, item, item.tipo === 'video' ? '[vídeo]' : item.tipo === 'gif' ? '[GIF]' : '[imagen]');
     } else {
       div.className = 'mensaje' + (item.nick === miNick ? ' propio' : '') + ((item.nick !== miNick && contieneMiMencion(item.texto)) ? ' mensaje-mencionado' : '');
       div.innerHTML = `
@@ -805,15 +818,17 @@ socket.on('mensajeSala', (msg) => {
   if (msg.nick !== miNick && msg.tipo !== 'sistema' && !enVista(msg.salaId)) marcarNoLeido(msg.salaId, msg._seq);
   mensajesPorSala[msg.salaId].push(msg);
   if (escribiendoPorSala[msg.salaId]) escribiendoPorSala[msg.salaId].delete(msg.nick);
-  if (msg.tipo === 'imagen') {
+  if (msg.tipo === 'imagen' || msg.tipo === 'gif') {
     setTimeout(() => {
       msg.eliminada = true;
+      mediaAbierta.delete(msg.id);
       if (salaVisible(msg.salaId)) renderMensajes();
     }, 3 * 60 * 1000);
   }
   if (msg.tipo === 'video') {
     setTimeout(() => {
       msg.eliminada = true;
+      mediaAbierta.delete(msg.id);
       descartarVideoCache(msg.id);
       if (salaVisible(msg.salaId)) renderMensajes();
     }, 5 * 60 * 1000);
@@ -1160,9 +1175,8 @@ document.getElementById('btnCerrarSesion').addEventListener('click', async () =>
 });
 
 // ---- Subida de imagenes (fotos y GIFs desde el propio dispositivo) ----
-const TIPOS_VIDEO_OK = ['video/mp4', 'video/quicktime', 'video/webm'];
-const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
-let subiendoVideo = false;
+const MAX_BYTES = { foto: 4 * 1024 * 1024, gif: 8 * 1024 * 1024, video: 25 * 1024 * 1024 };
+let subiendoArchivo = false;
 const barraSubida = document.createElement('div');
 barraSubida.className = 'barra-subida oculto';
 barraSubida.innerHTML = '<span class="barra-subida-txt"></span><span class="barra-subida-pista"><span class="barra-subida-relleno"></span></span>';
@@ -1174,38 +1188,54 @@ function mostrarSubida(texto, porcentaje) {
 }
 function ocultarSubida() { barraSubida.classList.add('oculto'); }
 
-function subirVideo(file, destino) {
-  if (destino.tipo !== 'sala') { avisar('Los vídeos solo se pueden enviar en las salas, no en los chats privados.'); return; }
-  if (!salaActiva) { avisar('Entra en una sala antes de enviar un vídeo.'); return; }
-  if (!salaActivaPermiteVideos()) { avisar('En esta sala no se pueden enviar vídeos. Los puede activar un moderador.'); return; }
-  const extOk = /\.(mp4|mov|webm)$/i.test(file.name);
-  if (!(TIPOS_VIDEO_OK.includes(file.type) || (!file.type && extOk))) { avisar('Formato no válido. Se admiten vídeos MP4, MOV y WebM.'); return; }
-  if (file.size > MAX_VIDEO_BYTES) { avisar(`El vídeo pesa demasiado (${(file.size / 1048576).toFixed(1).replace('.', ',')} MB). El máximo son 25 MB.`); return; }
-  if (subiendoVideo) { avisar('Ya se está subiendo un vídeo. Espera a que termine.'); return; }
+function tipoDeArchivo(file) {
+  const n = file.name || '';
+  if (file.type.startsWith('video/') || /\.(mp4|mov|webm)$/i.test(n)) return 'video';
+  if (file.type === 'image/gif' || /\.gif$/i.test(n)) return 'gif';
+  if (file.type.startsWith('image/')) return 'foto';
+  return null;
+}
+
+// Foto, GIF o video para una SALA: se sube aparte y en el chat sale una tarjeta con "Ver"
+function subirArchivoSala(file, tipo) {
+  if (!salaActiva) { avisar('Entra en una sala antes de enviar un archivo.'); return; }
+  if (tipo === 'video' ? !salaActivaPermiteVideos() : !salaActivaPermiteFotos()) {
+    avisar(tipo === 'video' ? 'En esta sala no se pueden enviar vídeos. Los puede activar un moderador.' : 'En esta sala no se pueden enviar fotos ni GIF. Los puede activar un moderador.');
+    return;
+  }
+  if (tipo === 'video' && !(['video/mp4', 'video/quicktime', 'video/webm'].includes(file.type) || (!file.type && /\.(mp4|mov|webm)$/i.test(file.name)))) { avisar('Formato no válido. Se admiten vídeos MP4, MOV y WebM.'); return; }
+  const tope = MAX_BYTES[tipo] || MAX_BYTES.foto;
+  if (file.size > tope) {
+    const nombre = tipo === 'video' ? 'El vídeo' : tipo === 'gif' ? 'El GIF' : 'La foto';
+    avisar(`${nombre} pesa demasiado (${(file.size / 1048576).toFixed(1).replace('.', ',')} MB). El máximo son ${Math.round(tope / 1048576)} MB.`);
+    return;
+  }
+  if (subiendoArchivo) { avisar('Ya se está subiendo un archivo. Espera a que termine.'); return; }
   const salaDestino = salaActiva;
   const respuestaId = (respondiendoA && respondiendoA.salaId === salaDestino) ? respondiendoA.id : undefined;
-  subiendoVideo = true;
-  mostrarSubida('Subiendo vídeo… 0 %', 0);
+  const etiqueta = tipo === 'video' ? 'vídeo' : tipo === 'gif' ? 'GIF' : 'foto';
+  subiendoArchivo = true;
+  mostrarSubida(`Subiendo ${etiqueta}… 0 %`, 0);
   const xhr = new XMLHttpRequest();
-  xhr.open('POST', `/subir-video?sid=${encodeURIComponent(socket.id)}&sala=${encodeURIComponent(salaDestino)}`);
+  xhr.open('POST', `/subir-archivo?sid=${encodeURIComponent(socket.id)}&sala=${encodeURIComponent(salaDestino)}`);
   xhr.setRequestHeader('Content-Type', 'application/octet-stream');
   xhr.upload.onprogress = (e) => {
     if (!e.lengthComputable) return;
     const pc = Math.round(e.loaded / e.total * 100);
-    mostrarSubida(`Subiendo vídeo… ${pc} %`, pc);
+    mostrarSubida(`Subiendo ${etiqueta}… ${pc} %`, pc);
   };
-  const terminar = () => { subiendoVideo = false; ocultarSubida(); };
-  xhr.onerror = () => { terminar(); avisar('No se ha podido subir el vídeo. Comprueba tu conexión e inténtalo de nuevo.'); };
+  const terminar = () => { subiendoArchivo = false; ocultarSubida(); };
+  xhr.onerror = () => { terminar(); avisar('No se ha podido subir el archivo. Comprueba tu conexión e inténtalo de nuevo.'); };
   xhr.ontimeout = xhr.onerror;
   xhr.onload = () => {
     terminar();
     let datos = {};
     try { datos = JSON.parse(xhr.responseText); } catch (e) { /* respuesta sin formato */ }
     if (xhr.status === 200 && datos.id) {
-      socket.emit('mensajeSala', { salaId: salaDestino, videoId: datos.id, imagenNombre: file.name, respuestaAId: respuestaId });
+      socket.emit('mensajeSala', { salaId: salaDestino, mediaId: datos.id, imagenNombre: file.name, respuestaAId: respuestaId });
       limpiarRespuesta();
     } else {
-      avisar(datos.error || 'No se ha podido subir el vídeo.');
+      avisar(datos.error || 'No se ha podido subir el archivo.');
     }
   };
   xhr.timeout = 10 * 60 * 1000;
@@ -1213,20 +1243,14 @@ function subirVideo(file, destino) {
 }
 
 function manejarArchivoSeleccionado(file, destino) {
-  if (file.type.startsWith('video/') || /\.(mp4|mov|webm)$/i.test(file.name)) { subirVideo(file, destino); return; }
-  if (!file.type.startsWith('image/')) { avisar('Solo se permiten imágenes (foto en cualquier formato), GIFs (también animados) o vídeos MP4, MOV y WebM.'); return; }
+  const tipo = tipoDeArchivo(file);
+  if (!tipo) { avisar('Solo se permiten fotos, GIFs (también animados) o vídeos MP4, MOV y WebM.'); return; }
+  if (destino.tipo === 'sala') { subirArchivoSala(file, tipo); return; }
+  // Chats privados: solo fotos y GIF pequeños, como siempre (los vídeos no)
+  if (tipo === 'video') { avisar('Los vídeos solo se pueden enviar en las salas, no en los chats privados.'); return; }
   if (file.size > 4 * 1024 * 1024) { avisar('La imagen pesa demasiado (máximo 4 MB).'); return; }
   const lector = new FileReader();
-  lector.onload = () => {
-    const dataUrl = lector.result;
-    if (destino.tipo === 'sala') {
-      if (!salaActiva) { avisar('Entra en una sala antes de enviar una imagen.'); return; }
-      if (!salaActivaPermiteFotos()) { avisar('En esta sala no se pueden enviar fotos. Las puede activar un moderador.'); return; }
-      socket.emit('mensajeSala', { salaId: salaActiva, imagenDataUrl: dataUrl, imagenNombre: file.name });
-    } else {
-      socket.emit('imagenPrivada', { canalId: destino.canalId, imagenDataUrl: dataUrl, imagenNombre: file.name });
-    }
-  };
+  lector.onload = () => socket.emit('imagenPrivada', { canalId: destino.canalId, imagenDataUrl: lector.result, imagenNombre: file.name });
   lector.readAsDataURL(file);
 }
 
@@ -2222,7 +2246,7 @@ function tiempoRelativo(ms) {
 }
 socket.on('listaImagenes', (lista) => {
   listaImagenes.innerHTML = lista.length
-    ? lista.map(i => `<div class="fila-equipo"><span class="equipo-nombre">${i.video ? '🎬 ' : ''}${escapar(i.nick)} <small>· ${escapar(i.sala)}</small></span>` +
+    ? lista.map(i => `<div class="fila-equipo"><span class="equipo-nombre">${i.video ? '🎬 ' : (i.gif ? '🎞️ ' : '')}${escapar(i.nick)} <small>· ${escapar(i.sala)}</small></span>` +
         `<span class="equipo-detalle">${tiempoRelativo(i.fecha)} <button type="button" class="btn-ver-imagen" data-id="${escapar(i.id)}">Ver</button></span></div>`).join('')
     : '<p class="ayuda">No hay imágenes guardadas ahora mismo.</p>';
 });
@@ -2234,9 +2258,10 @@ socket.on('imagenModeracion', (d) => {
   imagenActual = d;
   const visorImgEl = document.getElementById('visorImg');
   const visorVidEl = document.getElementById('visorVid');
-  visorImgEl.classList.toggle('oculto', !!d.video);
-  visorVidEl.classList.toggle('oculto', !d.video);
-  if (d.video) { visorVidEl.src = d.video; } else { visorVidEl.pause(); visorVidEl.removeAttribute('src'); visorImgEl.src = d.dataUrl; }
+  const esV = d.kind === 'video';
+  visorImgEl.classList.toggle('oculto', esV);
+  visorVidEl.classList.toggle('oculto', !esV);
+  if (esV) { visorVidEl.src = d.url; } else { visorVidEl.pause(); visorVidEl.removeAttribute('src'); visorImgEl.src = d.url; }
   document.getElementById('visorInfo').textContent = `Enviada por ${d.nick} en "${d.sala}" ${tiempoRelativo(d.fecha)}.`;
   modalImagen.classList.remove('oculto');
 });
@@ -2245,14 +2270,15 @@ document.getElementById('btnCerrarImagen').addEventListener('click', cerrarVisor
 modalImagen.addEventListener('click', (e) => { if (e.target === modalImagen) cerrarVisorImagen(); });
 document.getElementById('btnGuardarImagen').addEventListener('click', () => {
   if (!imagenActual) return;
-  if (imagenActual.video) {
+  if (imagenActual.url) {
+    const ext = imagenActual.kind === 'video' ? 'mp4' : (imagenActual.kind === 'gif' ? 'gif' : 'jpg');
     const av = document.createElement('a');
-    av.href = imagenActual.video;
-    av.download = `video-${String(imagenActual.nick).replace(/[^\w-]/g, '')}-${Date.now()}.mp4`;
+    av.href = imagenActual.url;
+    av.download = `${imagenActual.kind}-${String(imagenActual.nick).replace(/[^\w-]/g, '')}-${Date.now()}.${ext}`;
     document.body.appendChild(av);
     av.click();
     av.remove();
-    mostrarToast('Vídeo guardado en tu dispositivo.');
+    mostrarToast('Archivo guardado en tu dispositivo.');
     return;
   }
   const m = /^data:image\/([a-z0-9+.-]+);/i.exec(imagenActual.dataUrl) || [];
@@ -2389,7 +2415,7 @@ function limpiarRespuesta() {
 }
 function empezarRespuesta(item) {
   respondiendoA = { salaId: salaActiva, id: item.id, nick: item.nick };
-  document.getElementById('textoRespuesta').textContent = `↩ Respondiendo a ${item.nick}: ${item.tipo === 'imagen' ? '📷 Imagen' : (item.tipo === 'video' ? '🎬 Vídeo' : String(item.texto).slice(0, 60))}`;
+  document.getElementById('textoRespuesta').textContent = `↩ Respondiendo a ${item.nick}: ${item.tipo === 'imagen' ? '📷 Imagen' : (item.tipo === 'gif' ? '🎞️ GIF' : item.tipo === 'video' ? '🎬 Vídeo' : String(item.texto).slice(0, 60))}`;
   barraRespuesta.classList.remove('oculto');
   entrada.focus();
 }
