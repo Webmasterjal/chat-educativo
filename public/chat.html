@@ -119,6 +119,7 @@
             <button type="button" id="btnAdmin" class="menu-item">👑 Acceder como admin</button>
             <button type="button" id="btnFoto" class="menu-item solo-cuenta">🖼️ Mi foto de perfil</button>
             <button type="button" id="btnSilenciados" class="menu-item">🔇 Personas silenciadas</button>
+            <button type="button" id="btnCambiarClave" class="menu-item solo-cuenta">🔑 Cambiar contraseña</button>
             <button type="button" id="btnCorreo" class="menu-item solo-registrado">📧 Correo de recuperación</button>
             <button type="button" id="btnVerNormas" class="menu-item">📜 Normas y privacidad</button>
             <button type="button" id="btnEliminarCuenta" class="menu-item menu-item-peligro solo-cuenta">🗑️ Eliminar mi cuenta</button>
@@ -348,6 +349,36 @@
   </div>
 
   <!-- ============ MODAL: ELIMINAR CUENTA ============ -->
+  <div id="modalClave" class="modal-fondo oculto">
+    <div class="modal-caja modal-estrecho">
+      <div class="modal-cab">
+        <h2>🔑 Cambiar contraseña</h2>
+        <button type="button" id="btnCerrarClave" class="modal-cerrar">✕</button>
+      </div>
+      <div class="modal-cuerpo">
+        <p class="ayuda">Te recomendamos cambiarla una vez al mes por seguridad (no es obligatorio). Mínimo 8 caracteres. Si tienes la cuenta abierta en otro dispositivo, se cerrará.</p>
+        <div class="campo">
+          <label for="claveActual">Contraseña actual</label>
+          <input type="password" id="claveActual" maxlength="64" autocomplete="current-password">
+        </div>
+        <div class="campo">
+          <label for="claveNueva">Contraseña nueva</label>
+          <input type="password" id="claveNueva" maxlength="64" autocomplete="new-password">
+        </div>
+        <div class="campo">
+          <label for="claveNueva2">Repite la contraseña nueva</label>
+          <input type="password" id="claveNueva2" maxlength="64" autocomplete="new-password">
+        </div>
+        <label class="fila-checkbox">
+          <input type="checkbox" id="claveVer">
+          <span>Mostrar las contraseñas</span>
+        </label>
+        <p id="avisoClave" class="aviso-acceso" role="alert"></p>
+        <button type="button" id="btnConfirmarClave" class="btn btn-primario btn-ancho">Cambiar contraseña</button>
+      </div>
+    </div>
+  </div>
+
   <div id="modalEliminar" class="modal-fondo oculto">
     <div class="modal-caja modal-estrecho">
       <div class="modal-cab">

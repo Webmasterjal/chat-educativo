@@ -1281,7 +1281,50 @@ io.on('connection', (socket) => {
     aplicarSesion(socket, doc.usuario, doc.rol);
     socket.emit('sesionIniciada', { usuario: doc.usuario, rol: doc.rol });
     socket.emit('estadoCorreo', { email: doc.email ? recuperacion.enmascarar(doc.email) : null, verificado: !!doc.emailVerificado });
+    socket.emit('estadoContrasena', estadoContrasenaDe(doc)); // para recomendar cambiarla cada mes (no es obligatorio)
     io.to('dentro').emit('sistema', { texto: `${doc.usuario} ha iniciado sesion` });
+  });
+
+  // ---- Cambiar la propia contraseña (hay que escribir la actual; se cierran las demás sesiones de la cuenta) ----
+  const DIAS_RECORDATORIO_CONTRASENA = 30;
+  const DIAS_POSPONER_RECORDATORIO = 7;
+  function estadoContrasenaDe(doc) {
+    const ref = doc.contrasenaCambiada || doc.creado || null;
+    const dias = ref ? Math.floor((Date.now() - new Date(ref).getTime()) / 86400000) : 999;
+    const pospuesto = doc.recordatorioContrasenaHasta && new Date(doc.recordatorioContrasenaHasta).getTime() > Date.now();
+    return { dias, recordar: dias >= DIAS_RECORDATORIO_CONTRASENA && !pospuesto };
+  }
+  socket.on('cambiarContrasena', async ({ actual, nueva }) => {
+    const fallo = (t) => socket.emit('errorCambioContrasena', t);
+    if (!usuariosCol || !socket.data.registrado || !socket.data.usuario) { fallo('Inicia sesión con tu cuenta para cambiar la contraseña.'); return; }
+    const uClave = socket.data.usuario.toLowerCase();
+    if (!recuperacion.permitir('cambio-pass:' + uClave, 5, 60 * 60 * 1000)) { fallo('Demasiados intentos. Inténtalo de nuevo más tarde.'); return; }
+    const a = String(actual || ''), n = String(nueva || '');
+    if (!a) { fallo('Escribe tu contraseña actual.'); return; }
+    const err = recuperacion.validarContrasena(n, uClave);
+    if (err) { fallo(err); return; }
+    try {
+      const doc = await usuariosCol.findOne({ usuarioClave: uClave });
+      if (!doc || !(await bcrypt.compare(a, doc.hash))) { fallo('La contraseña actual no es correcta.'); return; }
+      if (await bcrypt.compare(n, doc.hash)) { fallo('La nueva contraseña tiene que ser distinta de la actual.'); return; }
+      const hash = await bcrypt.hash(n, 10);
+      await usuariosCol.updateOne({ usuarioClave: uClave }, { $set: { hash, contrasenaCambiada: new Date() }, $unset: { recordatorioContrasenaHasta: '' } });
+      if (tokensCuentaCol) await tokensCuentaCol.deleteMany({ tipo: 'reset', usuarioClave: uClave }); // los enlaces de recuperación antiguos dejan de valer
+      intentosLogin.delete(uClave);
+      let cerradas = 0;
+      io.sockets.sockets.forEach(s => { // cualquier otro dispositivo con esta cuenta abierta se cierra
+        if (s.id !== socket.id && s.data && s.data.usuario && s.data.usuario.toLowerCase() === uClave) { s.disconnect(true); cerradas++; }
+      });
+      if (doc.email && doc.emailVerificado) recuperacion.avisarCambioContrasena(doc.email, doc.usuario);
+      socket.emit('contrasenaCambiada', { otrasSesionesCerradas: cerradas });
+    } catch (e) {
+      console.error('Cambiar contraseña:', e.message);
+      fallo('No se pudo cambiar la contraseña. Inténtalo de nuevo.');
+    }
+  });
+  socket.on('posponerRecordatorioContrasena', async () => {
+    if (!usuariosCol || !socket.data.registrado || !socket.data.usuario) return;
+    try { await usuariosCol.updateOne({ usuarioClave: socket.data.usuario.toLowerCase() }, { $set: { recordatorioContrasenaHasta: new Date(Date.now() + DIAS_POSPONER_RECORDATORIO * 86400000) } }); } catch (e) { /* silencioso */ }
   });
 
   // ---- Eliminar la propia cuenta (hay que repetir la contraseña) ----

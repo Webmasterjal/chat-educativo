@@ -193,6 +193,14 @@ ${url ? `<p style="margin:22px 0"><a href="${esc(url)}" style="background:#6D4AF
     }));
   }
 
+  function avisarCambioContrasena(email, usuario) {
+    return enviarCorreo(email, 'Tu contraseña de La Plaza ha cambiado', plantilla({
+      titulo: 'Contraseña cambiada',
+      parrafos: [`La contraseña de la cuenta "${usuario}" se acaba de cambiar desde tu perfil.`, 'Si has sido tú, no tienes que hacer nada. Si no has sido tú, contacta cuanto antes con laplazaayuda@gmail.com.'],
+      pie: 'Este aviso se envía automáticamente por seguridad.'
+    }));
+  }
+
   function avisarEliminacion(email, usuario) {
     return enviarCorreo(email, 'Tu cuenta de La Plaza se ha eliminado', plantilla({
       titulo: 'Cuenta eliminada',
@@ -303,7 +311,7 @@ ${url ? `<p style="margin:22px 0"><a href="${esc(url)}" style="background:#6D4AF
     }
   });
 
-  return { activo, probarEnvio, permitir, normalizarEmail, emailValido, enmascarar, validarContrasena, enviarVerificacion, avisarCambioCorreo, avisarEliminacion };
+  return { activo, probarEnvio, permitir, normalizarEmail, emailValido, enmascarar, validarContrasena, enviarVerificacion, avisarCambioCorreo, avisarCambioContrasena, avisarEliminacion };
 }
 
 module.exports = { crearRecuperacion, MIN_CONTRASENA, MAX_CONTRASENA };

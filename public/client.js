@@ -2308,6 +2308,50 @@ document.getElementById('btnGuardarCorreo').addEventListener('click', (e) => {
 // ================== ELIMINAR CUENTA ==================
 const modalEliminar = document.getElementById('modalEliminar');
 const avisoEliminar = document.getElementById('avisoEliminar');
+// ================== CAMBIAR CONTRASEÑA ==================
+const modalClave = document.getElementById('modalClave');
+const avisoClave = document.getElementById('avisoClave');
+const camposClave = ['claveActual', 'claveNueva', 'claveNueva2'].map(id => document.getElementById(id));
+function abrirCambioClave() {
+  camposClave.forEach(c => { c.value = ''; c.type = 'password'; });
+  document.getElementById('claveVer').checked = false;
+  avisoClave.textContent = '';
+  avisoClave.classList.remove('ok');
+  document.getElementById('menuUsuario').classList.add('oculto');
+  modalClave.classList.remove('oculto');
+  camposClave[0].focus();
+}
+document.getElementById('btnCambiarClave').addEventListener('click', abrirCambioClave);
+document.getElementById('btnCerrarClave').addEventListener('click', () => modalClave.classList.add('oculto'));
+modalClave.addEventListener('click', (e) => { if (e.target === modalClave) modalClave.classList.add('oculto'); });
+document.getElementById('claveVer').addEventListener('change', (e) => camposClave.forEach(c => { c.type = e.target.checked ? 'text' : 'password'; }));
+document.getElementById('btnConfirmarClave').addEventListener('click', (e) => {
+  const [actual, nueva, nueva2] = camposClave.map(c => c.value);
+  if (!actual) { avisoClave.textContent = 'Escribe tu contraseña actual.'; return; }
+  if (nueva.length < 8) { avisoClave.textContent = 'La contraseña nueva debe tener al menos 8 caracteres.'; return; }
+  if (nueva !== nueva2) { avisoClave.textContent = 'Las dos contraseñas nuevas no coinciden.'; return; }
+  if (nueva === actual) { avisoClave.textContent = 'La contraseña nueva tiene que ser distinta de la actual.'; return; }
+  avisoClave.textContent = '';
+  const boton = e.currentTarget;
+  boton.disabled = true;
+  setTimeout(() => { boton.disabled = false; }, 2500);
+  socket.emit('cambiarContrasena', { actual, nueva });
+});
+socket.on('errorCambioContrasena', (t) => { avisoClave.classList.remove('ok'); avisoClave.textContent = t; });
+socket.on('contrasenaCambiada', ({ otrasSesionesCerradas }) => {
+  camposClave.forEach(c => { c.value = ''; });
+  modalClave.classList.add('oculto');
+  avisar('Tu contraseña se ha cambiado correctamente. Úsala la próxima vez que inicies sesión.' + (otrasSesionesCerradas ? '\n\nSe han cerrado las sesiones que tenías abiertas en otros dispositivos.' : ''), '🔑 Contraseña cambiada');
+});
+// Recomendación mensual (nunca obligatoria): solo si hace 30 días o más que no se cambia y no se ha pospuesto
+socket.on('estadoContrasena', async ({ dias, recordar }) => {
+  if (!recordar) return;
+  await new Promise(r => setTimeout(r, 2500));
+  const cuando = dias >= 999 ? 'Hace tiempo' : `Hace ${dias} días`;
+  const ok = await dialogo({ titulo: '🔑 Te recomendamos cambiar tu contraseña', texto: `${cuando} que no cambias tu contraseña. Por seguridad te recomendamos cambiarla una vez al mes. No es obligatorio y puedes hacerlo cuando quieras desde el menú de tu nombre.`, aceptar: 'Cambiarla ahora', cancelar: 'Más tarde' });
+  if (ok) abrirCambioClave(); else socket.emit('posponerRecordatorioContrasena');
+});
+
 document.getElementById('btnEliminarCuenta').addEventListener('click', () => {
   document.getElementById('eliminarClaveInput').value = '';
   document.getElementById('eliminarConfirma').checked = false;
