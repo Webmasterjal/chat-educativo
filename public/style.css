@@ -1331,3 +1331,16 @@ body.acceso-desde-chat .btn-solo-entrada { display: none; }
 .media-btn:hover { filter: brightness(1.08); }
 .media-hueco:empty { display: none; }
 .media-hueco { margin-top: 6px; }
+
+/* Lista de salas (compacta y con el nombre siempre legible) */
+.barra-salas { width: 290px; }
+@media (max-width: 1100px) { .barra-salas { width: 250px; } }
+.item-sala { flex-wrap: wrap; row-gap: 6px; }
+.item-sala > span:first-child { display: block; -webkit-line-clamp: unset; -webkit-box-orient: unset; flex: 1 1 0; min-width: 0; white-space: normal; overflow: hidden; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.25; }
+.item-sala.con-herr > span:first-child { flex: 1 1 100%; }
+.sala-herr { display: inline-flex; align-items: center; gap: 0; margin-right: auto; }
+.item-sala .sala-herr button { padding: 4px 5px; font-size: 14px; line-height: 1; border-radius: 8px; background: transparent; color: var(--tinta-suave); opacity: 0.4; filter: grayscale(0.6); }
+.item-sala .sala-herr button.activa { opacity: 1; filter: none; background: var(--pri-claro); box-shadow: inset 0 0 0 1.5px var(--pri); }
+.item-sala .sala-herr button:hover { opacity: 1; filter: none; }
+.item-sala .sala-herr .btn-borrar-sala:hover { color: var(--peligro); }
+.item-sala.con-herr .btn-entrar-sala { margin-left: auto; }

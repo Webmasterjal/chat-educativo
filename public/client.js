@@ -691,11 +691,10 @@ function renderListaSalas() {
     const div = document.createElement('div');
     div.className = 'item-sala' + (s.id === salaActiva && !privadoActivo && unido ? ' activa' : '');
     div.style.setProperty('--c', colorDeSala(s.id));
-    const icono = s.fija ? ICONO_PLAZA + ' ' : (s.icono ? s.icono + ' ' : '');
-    // Estas marcas son solo para el staff: los usuarios no ven si una sala es fija o si permite fotos
-    const fijada = !esPrivilegiado() ? '' : (((s.permanente && s.id !== 'staff' && !s.fija) ? ' <span class="marca-fija" title="Sala fija">📌</span>' : '') + ((s.fotos && s.id !== 'staff') ? ' <span class="marca-fija" title="Se permiten fotos">📷</span>' : '') + ((s.videos && s.id !== 'staff') ? ' <span class="marca-fija" title="Se permiten vídeos">🎬</span>' : ''));
+    // Solo La Plaza y Staff llevan icono; el resto de salas, solo su nombre. Las marcas 📌📷🎬 ya no se repiten junto al nombre: el estado se ve en los botones.
+    const icono = s.fija ? ICONO_PLAZA + ' ' : (s.id === 'staff' && s.icono ? s.icono + ' ' : '');
     div.innerHTML = `
-      <span>${icono}${escapar(s.nombre)}${fijada} <small>(${s.numUsuarios})</small></span>
+      <span>${icono}${escapar(s.nombre)} <small>(${s.numUsuarios})</small></span>
     `;
     if (unido) {
       const nombreEl = div.querySelector('span');
@@ -703,7 +702,42 @@ function renderListaSalas() {
       nombreEl.title = 'Ver esta sala';
       nombreEl.addEventListener('click', () => { activarSala(s.id); cerrarDrawers(); });
     }
+    const herr = document.createElement('span');
+    herr.className = 'sala-herr';
+    const crearHerr = (emoji, activa, claseExtra, tituloOn, tituloOff, alPulsar) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = emoji;
+      b.className = claseExtra + (activa ? ' activa' : '');
+      b.title = activa ? tituloOn : tituloOff;
+      b.setAttribute('aria-pressed', activa ? 'true' : 'false');
+      b.addEventListener('click', alPulsar);
+      herr.appendChild(b);
+    };
+    if (s.puedeFijar) crearHerr('📌', !!s.permanente, 'btn-fijar-sala', 'Sala fija: pulsa para dejar de fijarla', 'Pulsa para dejar esta sala fija',
+      () => socket.emit('fijarSala', { salaId: s.id, fijar: !s.permanente }));
+    if (s.puedeFotos) {
+      crearHerr('📷', !!s.fotos, 'btn-fotos-sala', 'Fotos y GIFs permitidos: pulsa para quitarlos', 'Pulsa para permitir fotos y GIFs en esta sala',
+        () => socket.emit('permitirFotos', { salaId: s.id, permitir: !s.fotos, tipo: 'fotos' }));
+      crearHerr('🎬', !!s.videos, 'btn-fotos-sala', 'Vídeos permitidos: pulsa para quitarlos', 'Pulsa para permitir vídeos en esta sala',
+        () => socket.emit('permitirFotos', { salaId: s.id, permitir: !s.videos, tipo: 'videos' }));
+    }
+    if (s.puedeCerrar) {
+      const btnBorrar = document.createElement('button');
+      btnBorrar.type = 'button';
+      btnBorrar.textContent = '🗑';
+      btnBorrar.className = 'btn-borrar-sala';
+      btnBorrar.title = esPrivilegiado() ? 'Eliminar sala' : 'Cerrar tu sala';
+      btnBorrar.addEventListener('click', async () => {
+        if (await confirmar(`¿Cerrar la sala "${s.nombre}"?`, { titulo: 'Cerrar sala', aceptar: 'Cerrar sala', peligro: true })) socket.emit('eliminarSala', { salaId: s.id });
+      });
+      herr.appendChild(btnBorrar);
+    }
+    if (herr.children.length) { div.classList.add('con-herr'); div.appendChild(herr); }
+
     const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-entrar-sala';
     if (unido) {
       btn.textContent = 'Salir';
       btn.addEventListener('click', () => socket.emit('salirSala', { salaId: s.id }));
@@ -712,44 +746,6 @@ function renderListaSalas() {
       btn.addEventListener('click', () => socket.emit('unirseSala', { salaId: s.id }));
     }
     div.appendChild(btn);
-
-    if (s.puedeFijar) {
-      const btnFijar = document.createElement('button');
-      btnFijar.type = 'button';
-      btnFijar.textContent = '📌';
-      btnFijar.className = 'btn-fijar-sala' + (s.permanente ? ' fijada' : '');
-      btnFijar.title = s.permanente ? 'Dejar de fijar esta sala' : 'Dejar esta sala fija';
-      btnFijar.addEventListener('click', () => socket.emit('fijarSala', { salaId: s.id, fijar: !s.permanente }));
-      div.appendChild(btnFijar);
-    }
-
-    if (s.puedeFotos) {
-      const btnFotos = document.createElement('button');
-      btnFotos.type = 'button';
-      btnFotos.textContent = '📷';
-      btnFotos.className = 'btn-fotos-sala' + (s.fotos ? ' activa' : '');
-      btnFotos.title = s.fotos ? 'Quitar el permiso de fotos en esta sala' : 'Permitir fotos en esta sala';
-      btnFotos.addEventListener('click', () => socket.emit('permitirFotos', { salaId: s.id, permitir: !s.fotos, tipo: 'fotos' }));
-      div.appendChild(btnFotos);
-      const btnVideos = document.createElement('button');
-      btnVideos.type = 'button';
-      btnVideos.textContent = '🎬';
-      btnVideos.className = 'btn-fotos-sala' + (s.videos ? ' activa' : '');
-      btnVideos.title = s.videos ? 'Quitar el permiso de vídeos en esta sala' : 'Permitir vídeos en esta sala';
-      btnVideos.addEventListener('click', () => socket.emit('permitirFotos', { salaId: s.id, permitir: !s.videos, tipo: 'videos' }));
-      div.appendChild(btnVideos);
-    }
-
-    if (s.puedeCerrar) {
-      const btnBorrar = document.createElement('button');
-      btnBorrar.textContent = '🗑';
-      btnBorrar.className = 'btn-borrar-sala';
-      btnBorrar.title = esPrivilegiado() ? 'Eliminar sala' : 'Cerrar tu sala';
-      btnBorrar.addEventListener('click', async () => {
-        if (await confirmar(`¿Cerrar la sala "${s.nombre}"?`, { titulo: 'Cerrar sala', aceptar: 'Cerrar sala', peligro: true })) socket.emit('eliminarSala', { salaId: s.id });
-      });
-      div.appendChild(btnBorrar);
-    }
 
     listaSalasEl.appendChild(div);
   });
