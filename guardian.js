@@ -145,4 +145,14 @@ function censurar(texto) {
   return r;
 }
 
-module.exports = { analizar, normalizar, censurar, PUNTOS };
+// Nombres que nadie puede usar (ni el propio equipo): el equipo se reconoce solo por su simbolo 👑 / 🛡️, que pone el servidor.
+const RESERVADAS = ['moderador', 'moderadora', 'moderacion', 'administrador', 'administradora', 'admin', 'staff', 'soporte', 'oficial', 'sistema', 'vigilante', 'laplaza', 'ayudante'];
+function nombreReservado(usuario) {
+  const crudo = String(usuario || '').toLowerCase();
+  // "mod", "mor" o "m0d" solos o seguidos de simbolo/numero (Mod_Ana, mod1), pero no "Modesto" ni "Morgan"
+  if (/^(m[o0]d|m[o0]r)([^a-z]|$)/.test(crudo)) return true;
+  const limpio = sinTildes(crudo).replace(/[0134578$!@]/g, (c) => LEET[c] || (c === '@' ? 'a' : c)).replace(/[^a-z]/g, '').replace(/(.)\1+/g, '$1');
+  return RESERVADAS.some(r => limpio.includes(colapsar(r)));
+}
+
+module.exports = { analizar, normalizar, censurar, nombreReservado, PUNTOS };

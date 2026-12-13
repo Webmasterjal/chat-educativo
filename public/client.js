@@ -136,6 +136,10 @@ function refrescarAvatares() {
 }
 
 const usuariosPorSala = {}; // salaId -> array de nicks presentes ahora mismo
+// El equipo se reconoce SOLO por este símbolo (lo pone el servidor según el rol; los nombres reservados no se pueden registrar)
+const simboloRol = (rol) => (rol === 'admin' ? '👑' : rol === 'moderador' ? '🛡️' : '');
+const conSimbolo = (rol, nick) => (simboloRol(rol) ? simboloRol(rol) + ' ' : '') + nick;
+const rolesPorSala = {}; // salaId -> { nick: rol } (solo equipo)
 const privados = {}; // canalId -> { conNick, mensajes: [], conectado: true, sinLeer: 0 }
 let privadoActivo = null; // canalId del privado que se ve en el centro (o null si se ve una sala)
 
@@ -358,7 +362,7 @@ function renderPestañas() {
     b.className = 'pestaña pestaña-privada' + (canalId === privadoActivo ? ' activa' : '') + ((p.sinLeer || p.nuevo) ? ' con-nuevo' : '');
     b.style.setProperty('--c', '#0FA3B1');
     b.title = 'Chat privado con ' + p.conNick;
-    b.textContent = '🔒 ' + (llamadaEnCurso(canalId) ? '📹 ' : '') + p.conNick + (p.conectado ? '' : ' (desconectado)');
+    b.textContent = '🔒 ' + (llamadaEnCurso(canalId) ? '📹 ' : '') + (simboloRol(p.conRol) ? simboloRol(p.conRol) + ' ' : '') + p.conNick + (p.conectado ? '' : ' (desconectado)');
     if (p.sinLeer || p.nuevo) {
       const n = document.createElement('span');
       n.className = 'pestaña-aviso';
@@ -379,7 +383,7 @@ function renderBarraPrivado() {
   const p = privadoActual();
   barraPrivado.classList.toggle('oculto', !p);
   if (!p) { pintarLlamada(); return; }
-  barraPrivadoTitulo.textContent = `Chat privado con ${p.conNick}${p.conectado ? '' : ' (se ha desconectado)'}`;
+  barraPrivadoTitulo.textContent = `Chat privado con ${simboloRol(p.conRol) ? simboloRol(p.conRol) + ' ' : ''}${p.conNick}${p.conectado ? '' : ' (se ha desconectado)'}`;
   btnSilenciarPrivado.textContent = usuariosIgnorados.has(p.conNick) ? '🔇 Silenciado' : '🔊 Silenciar';
   pintarLlamada();
 }
@@ -481,7 +485,7 @@ function renderMensajesPrivadoCentro(p, conservarScrollEn) {
     }
     const esMediaPriv = m.tipo === 'imagen' || m.tipo === 'gif' || m.tipo === 'video';
     const cuerpo = esMediaPriv ? htmlTarjetaMedia(m) : `<div class="texto">${escapar(m.texto)}</div>`;
-    div.innerHTML = `<div class="nick" style="color:${colorDeNick(m.nick)}">${escapar(m.nick)}</div>${cuerpo}<div class="hora">${m.hora}</div>`;
+    div.innerHTML = `<div class="nick" style="color:${colorDeNick(m.nick)}">${(m.nick === p.conNick && simboloRol(p.conRol)) ? simboloRol(p.conRol) + ' ' : ''}${escapar(m.nick)}</div>${cuerpo}<div class="hora">${m.hora}</div>`;
     if (esMediaPriv) enlazarTarjetaMedia(div, m);
     chat.appendChild(div);
   });
@@ -582,7 +586,7 @@ function renderMensajes(conservarScrollEn) {
     if (item.eliminadoManual) {
       div.className = 'mensaje' + (item.nick === miNick ? ' propio' : '');
       div.innerHTML = `
-        <div class="nick" style="color:${colorDeNick(item.nick)}">${miniAvatarHTML(item.nick, item.registrado)}${escapar(item.nick)}</div>
+        <div class="nick" style="color:${colorDeNick(item.nick)}">${miniAvatarHTML(item.nick, item.registrado)}${simboloRol(item.rol) ? simboloRol(item.rol) + ' ' : ''}${escapar(item.nick)}</div>
         <p class="imagen-eliminada">[Mensaje eliminado por infringir la norma de respeto]</p>
         <div class="hora">${item.hora}</div>
       `;
@@ -598,7 +602,7 @@ function renderMensajes(conservarScrollEn) {
         ? `<p class="imagen-eliminada">🕒 Retirado tras ${info.min} minutos</p>`
         : `<div class="media-tarjeta"><span class="media-ico" aria-hidden="true">${info.ico}</span><span class="media-info"><b>${info.nombre}</b><small>${formatoPeso(item.bytes)}</small></span><button type="button" class="media-btn">${abierto ? 'Ocultar' : 'Ver'}</button></div><div class="media-hueco"></div>`;
       div.innerHTML = `
-        <div class="nick" style="color:${colorDeNick(item.nick)}">${miniAvatarHTML(item.nick, item.registrado)}${escapar(item.nick)}</div>
+        <div class="nick" style="color:${colorDeNick(item.nick)}">${miniAvatarHTML(item.nick, item.registrado)}${simboloRol(item.rol) ? simboloRol(item.rol) + ' ' : ''}${escapar(item.nick)}</div>
         ${citaHTML(item)}
         ${cuerpoMedia}
         <div class="hora">${item.hora}</div>
@@ -629,7 +633,7 @@ function renderMensajes(conservarScrollEn) {
     } else {
       div.className = 'mensaje' + (item.nick === miNick ? ' propio' : '') + ((item.nick !== miNick && contieneMiMencion(item.texto)) ? ' mensaje-mencionado' : '');
       div.innerHTML = `
-        <div class="nick" style="color:${colorDeNick(item.nick)}">${miniAvatarHTML(item.nick, item.registrado)}${escapar(item.nick)}</div>
+        <div class="nick" style="color:${colorDeNick(item.nick)}">${miniAvatarHTML(item.nick, item.registrado)}${simboloRol(item.rol) ? simboloRol(item.rol) + ' ' : ''}${escapar(item.nick)}</div>
         ${citaHTML(item)}
         <div class="texto">${resaltarMenciones(item.texto)}</div>
         <div class="hora">${item.hora}</div>
@@ -667,7 +671,7 @@ function renderListaConectadosSala() {
     const bocadillo = escribiendoAhora
       ? '<span class="bocadillo-escribiendo"><span></span><span></span><span></span></span>'
       : '';
-    div.innerHTML = `<span class="punto-conexion online"></span>${miniAvatarHTML(n)}<span style="color:${colorDeNick(n)}">${escapar(n)}</span>${bocadillo}`;
+    div.innerHTML = `<span class="punto-conexion online"></span>${miniAvatarHTML(n)}<span style="color:${colorDeNick(n)}">${simboloRol(priv ? (n === priv.conNick ? priv.conRol : '') : (rolesPorSala[salaActiva] || {})[n])}${simboloRol(priv ? (n === priv.conNick ? priv.conRol : '') : (rolesPorSala[salaActiva] || {})[n]) ? ' ' : ''}${escapar(n)}</span>${bocadillo}`;
     if (n !== miNick) {
       div.addEventListener('click', () => socket.emit('abrirPrivado', { nickObjetivo: n }));
     } else {
@@ -785,8 +789,9 @@ socket.on('salasActualizadas', (salas) => {
   renderPestañas();
 });
 
-socket.on('usuariosDeSala', ({ salaId, usuarios }) => {
+socket.on('usuariosDeSala', ({ salaId, usuarios, roles }) => {
   usuariosPorSala[salaId] = usuarios;
+  rolesPorSala[salaId] = roles || {};
   if (salaVisible(salaId)) renderListaConectadosSala();
   else if (privadoActivo) renderListaConectadosSala();
 });
@@ -950,7 +955,7 @@ socket.on('rolAsignado', ({ rol }) => {
   miRol = rol;
   etiquetaRol.textContent = rol === 'admin' ? '👑 Administrador' : rol === 'moderador' ? '🛡️ Moderador' : '';
   btnAdmin.classList.toggle('oculto', rol !== 'usuario');
-  panelAdmin.classList.toggle('oculto', !esPrivilegiado());
+  panelAdmin.classList.toggle('oculto', !esPrivilegiado()); document.getElementById('seccionAuto').classList.toggle('oculto', !esPrivilegiado());
   seccionAsignarMod.classList.toggle('oculto', rol !== 'admin');
   seccionCrearMod.classList.toggle('oculto', rol !== 'admin');
   if (esPrivilegiado()) socket.emit('pedirUsuarios');
@@ -1061,7 +1066,7 @@ socket.on('sesionCerrada', ({ nick }) => {
   if (mayorEdadInput) mayorEdadInput.checked = false;
   etiquetaRol.textContent = '';
   btnAdmin.classList.remove('oculto');
-  panelAdmin.classList.add('oculto');
+  panelAdmin.classList.add('oculto'); document.getElementById('seccionAuto').classList.add('oculto');
   renderListaSalas();
   renderPestañas();
 });
@@ -1074,7 +1079,7 @@ socket.on('sesionIniciada', ({ usuario, rol }) => {
   if (rol !== 'usuario') {
     miRol = rol;
     etiquetaRol.textContent = rol === 'admin' ? '👑 Administrador' : '🛡️ Moderador';
-    panelAdmin.classList.remove('oculto');
+    panelAdmin.classList.remove('oculto'); document.getElementById('seccionAuto').classList.remove('oculto');
     seccionAsignarMod.classList.toggle('oculto', rol !== 'admin');
   seccionCrearMod.classList.toggle('oculto', rol !== 'admin');
     socket.emit('pedirUsuarios');
@@ -1388,8 +1393,8 @@ btnCerrarPrivado.addEventListener('click', () => {
   renderTodoElCentro();
 });
 
-socket.on('privadoAbierto', ({ canalId, conNick, iniciaste }) => {
-  if (!privados[canalId]) privados[canalId] = { conNick, mensajes: [], conectado: true, sinLeer: 0, nuevo: false };
+socket.on('privadoAbierto', ({ canalId, conNick, conRol, iniciaste }) => {
+  if (!privados[canalId]) privados[canalId] = { conNick, conRol: conRol || 'usuario', mensajes: [], conectado: true, sinLeer: 0, nuevo: false };
   if (iniciaste) {
     activarPrivado(canalId);
   } else {
@@ -2133,7 +2138,7 @@ socket.on('bienvenida', () => {
     cuentaConectada.classList.add('oculto');
     etiquetaRol.textContent = '';
     btnAdmin.classList.remove('oculto');
-    panelAdmin.classList.add('oculto');
+    panelAdmin.classList.add('oculto'); document.getElementById('seccionAuto').classList.add('oculto');
     renderListaSalas();
     limpiarLlamada();
     renderPestañas();
@@ -2160,8 +2165,49 @@ document.addEventListener('click', (e) => { if (!menuUsuario.contains(e.target))
 
 // Panel de moderación (modal, solo staff)
 let intervaloEquipo = null;
+// ================== RESPUESTA AUTOMÁTICA DEL STAFF (solo privados) ==================
+const seccionAuto = document.getElementById('seccionAuto');
+let autoTemporizador = null;
+function pintarEstadoAuto(est) {
+  const txt = document.getElementById('autoEstado');
+  const btn = document.getElementById('btnAutoOcupado');
+  if (autoTemporizador) { clearInterval(autoTemporizador); autoTemporizador = null; }
+  if (est && est.ocupado) {
+    const poner = () => {
+      const min = Math.max(0, Math.ceil((est.hasta - Date.now()) / 60000));
+      txt.textContent = `🟠 Ocupado/a: quien te escriba por privado recibirá tu respuesta automática (quedan ${min} min).`;
+    };
+    poner();
+    autoTemporizador = setInterval(poner, 15000);
+    btn.textContent = 'Volver a estar disponible';
+    btn.dataset.modo = 'libre';
+  } else {
+    txt.textContent = '🟢 Disponible: no se envía ninguna respuesta automática.';
+    btn.textContent = 'Ponerme como ocupado/a';
+    btn.dataset.modo = 'ocupar';
+  }
+}
+socket.on('autorespuestaConfig', ({ frases, ocupado, hasta, guardado }) => {
+  document.getElementById('autoFrase1').value = frases[0];
+  document.getElementById('autoFrase2').value = frases[1];
+  pintarEstadoAuto({ ocupado, hasta });
+  if (guardado) mostrarToast('Frases guardadas.');
+});
+socket.on('autorespuestaEstado', pintarEstadoAuto);
+document.getElementById('btnAutoOcupado').addEventListener('click', (e) => {
+  if (e.currentTarget.dataset.modo === 'libre') socket.emit('liberarme');
+  else socket.emit('ocuparme', { minutos: document.getElementById('autoMinutos').value, frase: Number(document.getElementById('autoQueFrase').value) });
+});
+document.getElementById('btnAutoGuardar').addEventListener('click', () => {
+  socket.emit('guardarAutorespuesta', { frases: [document.getElementById('autoFrase1').value, document.getElementById('autoFrase2').value] });
+});
+socket.on('autorespuestaPrivado', ({ canalId, de, rol, texto }) => {
+  avisoEnPrivado(canalId, `${simboloRol(rol)} ${de} · 🤖 Respuesta automática: ${texto}`);
+});
+
 document.getElementById('btnPanelMod').addEventListener('click', () => {
   modalMod.classList.remove('oculto');
+  socket.emit('pedirAutorespuesta');
   socket.emit('pedirUsuarios');
   socket.emit('pedirEquipo');
   socket.emit('pedirImagenes');

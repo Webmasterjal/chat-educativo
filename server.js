@@ -589,6 +589,16 @@ function registrarEstadistica(nick) {
 function usuariosDeSala(sala) {
   return Array.from(sala.usuarios).map(id => usuariosConectados.get(id)).filter(Boolean);
 }
+// Quien es del equipo en esa sala (nick -> 'admin' | 'moderador'): se muestra con su simbolo a todo el mundo
+function rolesDeSala(sala) {
+  const r = {};
+  sala.usuarios.forEach(id => { const rol = rolDe(id); if (rol !== 'usuario' && usuariosConectados.get(id)) r[usuariosConectados.get(id)] = rol; });
+  return r;
+}
+function rolDeNick(nick) {
+  for (const [id, n] of usuariosConectados) if (n === nick) return rolDe(id);
+  return 'usuario';
+}
 
 // Une al socket a una sala (idempotente). "auto" = entrada automatica: el cliente no cambia de pestana.
 function unirseASala(socket, sala, auto) {
@@ -613,7 +623,7 @@ function abandonarSala(socket, salaId, avisar) {
   if (sala) {
     sala.usuarios.delete(socket.id);
     marcarEstadoVacio(sala);
-    io.emit('usuariosDeSala', { salaId, usuarios: usuariosDeSala(sala) });
+    io.emit('usuariosDeSala', { salaId, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala) });
   }
   if (avisar) socket.emit('salaAbandonada', { salaId });
 }
@@ -635,7 +645,7 @@ function unirStaffATodas(socket) {
     if (sala.oculta || sala.fija) return;
     if (!socket.data.salasUnidas.has(sala.id)) unirseASala(socket, sala, true);
   });
-  salas.forEach(sala => io.emit('usuariosDeSala', { salaId: sala.id, usuarios: usuariosDeSala(sala) }));
+  salas.forEach(sala => io.emit('usuariosDeSala', { salaId: sala.id, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala) }));
 }
 
 // Historial de la sala staff: siempre se conservan como máximo 100 entradas.
@@ -1214,6 +1224,7 @@ io.on('connection', (socket) => {
       socket.emit('error_app', 'El usuario debe tener 3-20 caracteres: letras, numeros, guion (-), guion bajo (_) o punto (.), sin espacios.');
       return;
     }
+    if (guardian.nombreReservado(u)) { socket.emit('error_app', 'Ese nombre no está disponible: los nombres que se parecen a moderador, administrador, staff o similares están reservados. Elige otro.'); return; }
     const errorContrasena = recuperacion.validarContrasena(p, uClave);
     if (errorContrasena) { socket.emit('error_app', errorContrasena); return; }
     let correo = null;
@@ -1462,7 +1473,7 @@ io.on('connection', (socket) => {
     // El nombre ha cambiado (de invitado a cuenta): se refresca la lista de personas de sus salas
     socket.data.salasUnidas.forEach(id => {
       const sl = salas.get(id);
-      if (sl) io.emit('usuariosDeSala', { salaId: id, usuarios: usuariosDeSala(sl) });
+      if (sl) io.emit('usuariosDeSala', { salaId: id, usuarios: usuariosDeSala(sl), roles: rolesDeSala(sl) });
     });
   }
 
@@ -1488,7 +1499,7 @@ io.on('connection', (socket) => {
       if (s.id !== socket.id && esModOAdmin(s.id) && s.data.salasUnidas) unirseASala(s, sala, true);
     });
     emitirSalasATodos();
-    io.emit('usuariosDeSala', { salaId: id, usuarios: usuariosDeSala(sala) });
+    io.emit('usuariosDeSala', { salaId: id, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala) });
     const totalAhora = Array.from(salas.values()).filter(x => !x.oculta && !x.fija).length;
     const esLaUltima = totalAhora >= MAX_SALAS;
     rotarNickBot(); // cada sala nueva, el bot cambia de nick
@@ -1539,7 +1550,7 @@ io.on('connection', (socket) => {
     unirseASala(socket, sala, false);
     if (salaId === 'staff') enviarHistorialStaff(socket);
     emitirSalasATodos();
-    io.emit('usuariosDeSala', { salaId, usuarios: usuariosDeSala(sala) });
+    io.emit('usuariosDeSala', { salaId, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala) });
   });
 
   // ---- Salir de sala ----
@@ -1717,6 +1728,7 @@ io.on('connection', (socket) => {
       socket.emit('error_app', 'El usuario debe tener 3-20 caracteres: letras, numeros, guion (-), guion bajo (_) o punto (.).');
       return;
     }
+    if (guardian.nombreReservado(u)) { socket.emit('error_app', 'Ese nombre está reservado: nadie puede usar nombres que se parezcan a moderador, administrador o staff (el equipo se reconoce por su símbolo).'); return; }
     { const e = recuperacion.validarContrasena(p, null); if (e) { socket.emit('error_app', e); return; } }
     try {
       const hash = await bcrypt.hash(p, 10);
@@ -1918,7 +1930,7 @@ io.on('connection', (socket) => {
     if (!nickObjetivo || nickObjetivo === miNick) return;
     if (socket.data.privados.has(nickObjetivo)) {
       const canalExistente = socket.data.privados.get(nickObjetivo);
-      socket.emit('privadoAbierto', { canalId: canalExistente, conNick: nickObjetivo, iniciaste: true });
+      socket.emit('privadoAbierto', { canalId: canalExistente, conNick: nickObjetivo, conRol: rolDeNick(nickObjetivo), iniciaste: true });
       return;
     }
     const otro = socketPorNick(nickObjetivo);
@@ -1936,8 +1948,57 @@ io.on('connection', (socket) => {
     otro.join(canalId);
     socket.data.privados.set(nickObjetivo, canalId);
     otro.data.privados.set(miNick, canalId);
-    socket.emit('privadoAbierto', { canalId, conNick: nickObjetivo, iniciaste: true });
-    otro.emit('privadoAbierto', { canalId, conNick: miNick, iniciaste: false });
+    socket.emit('privadoAbierto', { canalId, conNick: nickObjetivo, conRol: rolDe(otro.id), iniciaste: true });
+    otro.emit('privadoAbierto', { canalId, conNick: miNick, conRol: rolDe(socket.id), iniciaste: false });
+  });
+
+  // ---- Respuesta automatica del staff en PRIVADOS (solo cuando la persona del equipo se pone como "ocupada") ----
+  const FRASES_AUTO_DEFECTO = [
+    'Ahora mismo no puedo atenderte. Vuelvo en unos {min} minutos. Si es urgente, usa el botón 🚩 Reportar.',
+    'Estoy atendiendo otra cosa. En cuanto pueda te leo. Gracias por tu paciencia.'
+  ];
+  async function cargarFrasesAuto(socket) {
+    let frases = FRASES_AUTO_DEFECTO.slice();
+    try {
+      if (usuariosCol && socket.data.usuario) {
+        const d = await usuariosCol.findOne({ usuarioClave: socket.data.usuario.toLowerCase() });
+        if (d && d.autorespuesta && Array.isArray(d.autorespuesta.frases)) frases = [0, 1].map(i => String(d.autorespuesta.frases[i] || FRASES_AUTO_DEFECTO[i]).slice(0, 160));
+      }
+    } catch (e) { /* se usan las de por defecto */ }
+    return frases;
+  }
+  function estadoAuto(socket) {
+    const o = socket.data.ocupado;
+    return o && o.hasta > Date.now() ? { ocupado: true, hasta: o.hasta, frase: o.frase } : { ocupado: false };
+  }
+  socket.on('pedirAutorespuesta', async () => {
+    if (!esModOAdmin(socket.id)) return;
+    socket.emit('autorespuestaConfig', { frases: await cargarFrasesAuto(socket), ...estadoAuto(socket) });
+  });
+  socket.on('guardarAutorespuesta', async ({ frases }) => {
+    if (!esModOAdmin(socket.id) || !Array.isArray(frases) || !usuariosCol || !socket.data.usuario) return;
+    const limpias = [0, 1].map(i => censurar(String(frases[i] || '').replace(/\s+/g, ' ').trim().slice(0, 160)) || FRASES_AUTO_DEFECTO[i]);
+    try {
+      await usuariosCol.updateOne({ usuarioClave: socket.data.usuario.toLowerCase() }, { $set: { autorespuesta: { frases: limpias } } });
+      socket.emit('autorespuestaConfig', { frases: limpias, ...estadoAuto(socket), guardado: true });
+    } catch (e) { socket.emit('error_app', 'No se pudieron guardar las frases.'); }
+  });
+  socket.on('ocuparme', async ({ minutos, frase }) => {
+    if (!esModOAdmin(socket.id)) return;
+    const min = Math.min(Math.max(parseInt(minutos, 10) || 20, 5), 120);
+    const idx = frase === 1 ? 1 : 0;
+    const frases = await cargarFrasesAuto(socket);
+    clearTimeout(socket.data.ocupadoTimer);
+    socket.data.ocupado = { hasta: Date.now() + min * 60 * 1000, frase: frases[idx] };
+    socket.data.autoResp = new Set();
+    socket.data.ocupadoTimer = setTimeout(() => { socket.data.ocupado = null; socket.emit('autorespuestaEstado', { ocupado: false }); }, min * 60 * 1000);
+    socket.emit('autorespuestaEstado', { ocupado: true, hasta: socket.data.ocupado.hasta });
+  });
+  socket.on('liberarme', () => {
+    if (!esModOAdmin(socket.id)) return;
+    clearTimeout(socket.data.ocupadoTimer);
+    socket.data.ocupado = null;
+    socket.emit('autorespuestaEstado', { ocupado: false });
   });
 
   socket.on('mensajePrivado', ({ canalId, texto }) => {
@@ -1952,6 +2013,16 @@ io.on('connection', (socket) => {
       canalId, nick: usuariosConectados.get(socket.id), texto: textoLimpio,
       hora: horaMadrid()
     });
+    // Si la otra persona es del equipo y se ha puesto como "ocupada", se le avisa una sola vez por chat (y nunca a otro miembro del equipo)
+    const otroSk = otroDelCanal(canalId);
+    if (otroSk && otroSk.data.ocupado && otroSk.data.ocupado.hasta > Date.now() && esModOAdmin(otroSk.id) && !esModOAdmin(socket.id)) {
+      if (!otroSk.data.autoResp) otroSk.data.autoResp = new Set();
+      if (!otroSk.data.autoResp.has(canalId)) {
+        otroSk.data.autoResp.add(canalId);
+        const mins = Math.max(1, Math.ceil((otroSk.data.ocupado.hasta - Date.now()) / 60000));
+        socket.emit('autorespuestaPrivado', { canalId, de: usuariosConectados.get(otroSk.id), rol: rolDe(otroSk.id), texto: String(otroSk.data.ocupado.frase).replace(/\{min\}/g, String(mins)) });
+      }
+    }
   });
 
   // Las imagenes ya no viajan dentro del mensaje privado: se suben aparte y salen como tarjeta con "Ver"
@@ -2149,7 +2220,7 @@ io.on('connection', (socket) => {
 
   socket.on('pedirUsuariosDeSala', ({ salaId }) => {
     const sala = salas.get(salaId);
-    if (sala) socket.emit('usuariosDeSala', { salaId, usuarios: usuariosDeSala(sala) });
+    if (sala) socket.emit('usuariosDeSala', { salaId, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala) });
   });
 
   // ---- Revisión de imágenes retenidas (solo staff) ----
@@ -2200,7 +2271,7 @@ io.on('connection', (socket) => {
       if (sala.usuarios.has(socket.id)) {
         sala.usuarios.delete(socket.id);
         marcarEstadoVacio(sala);
-        io.emit('usuariosDeSala', { salaId: sala.id, usuarios: usuariosDeSala(sala) });
+        io.emit('usuariosDeSala', { salaId: sala.id, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala) });
       }
     });
     if (adminSocketId === socket.id) adminSocketId = null;

@@ -409,6 +409,21 @@
         <button type="button" id="btnCerrarMod" class="modal-cerrar">✕</button>
       </div>
       <div class="modal-cuerpo">
+        <div id="seccionAuto" class="panel-admin">
+          <p class="panel-admin-subtitulo">🤖 Respuesta automática en privados</p>
+          <p class="ayuda">Solo funciona en chats privados y solo mientras estés «ocupado/a». Si estás disponible, no se envía nada. Quien te escriba recibirá tu frase una sola vez por chat.</p>
+          <p id="autoEstado" class="auto-estado">🟢 Disponible: no se envía ninguna respuesta automática.</p>
+          <div class="auto-fila">
+            <label>Tiempo <select id="autoMinutos"><option value="10">10 min</option><option value="20" selected>20 min</option><option value="30">30 min</option><option value="45">45 min</option><option value="60">1 hora</option><option value="120">2 horas</option></select></label>
+            <label>Frase <select id="autoQueFrase"><option value="0">Frase 1</option><option value="1">Frase 2</option></select></label>
+          </div>
+          <button type="button" id="btnAutoOcupado" class="btn btn-primario btn-ancho" data-modo="ocupar">Ponerme como ocupado/a</button>
+          <label class="auto-etiqueta" for="autoFrase1">Frase 1 (escribe {min} para que ponga los minutos que quedan)</label>
+          <textarea id="autoFrase1" class="auto-frase" maxlength="160" rows="2"></textarea>
+          <label class="auto-etiqueta" for="autoFrase2">Frase 2</label>
+          <textarea id="autoFrase2" class="auto-frase" maxlength="160" rows="2"></textarea>
+          <button type="button" id="btnAutoGuardar" class="btn btn-fantasma btn-ancho">Guardar frases</button>
+        </div>
         <div id="panelAdmin" class="panel-admin oculto">
           <p class="panel-admin-subtitulo" id="tituloEquipo">🛡️ Equipo de moderación</p>
           <div id="listaEquipo" class="lista-usuarios-admin"></div>

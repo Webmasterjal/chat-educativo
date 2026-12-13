@@ -1344,3 +1344,12 @@ body.acceso-desde-chat .btn-solo-entrada { display: none; }
 .item-sala .sala-herr button:hover { opacity: 1; filter: none; }
 .item-sala .sala-herr .btn-borrar-sala:hover { color: var(--peligro); }
 .item-sala.con-herr .btn-entrar-sala { margin-left: auto; }
+
+/* Panel del staff: respuesta automática */
+#seccionAuto { margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px dashed var(--borde); }
+.auto-estado { font-size: 13px; font-weight: 700; margin: 6px 0 10px; }
+.auto-fila { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.auto-fila label { font-size: 12.5px; font-weight: 700; color: var(--tinta-suave); display: flex; align-items: center; gap: 6px; }
+.auto-fila select { padding: 6px 8px; border-radius: 10px; border: 2px solid var(--borde); background: var(--fondo); color: var(--tinta); font-size: 13px; }
+.auto-etiqueta { display: block; margin: 12px 0 4px; font-size: 12px; font-weight: 700; color: var(--tinta-suave); }
+.auto-frase { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 12px; border: 2px solid var(--borde); background: var(--fondo); color: var(--tinta); font: inherit; font-size: 13.5px; resize: vertical; margin-bottom: 8px; }
