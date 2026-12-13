@@ -263,7 +263,8 @@ app.post('/api/apelar-baneo', async (req, res) => {
 });
 
 // ---- Configuracion de limites ----
-const MAX_SALAS = 10;
+// Total permitido: 10 salas contando La Plaza y Staff, es decir, solo se pueden crear 8 mas
+const MAX_SALAS = 8;
 const MAX_SALAS_POR_USUARIO = 3;
 const MAX_MODERADORES = 5;
 const MAX_PRIVADOS_POR_USUARIO = 2;
@@ -1472,7 +1473,7 @@ io.on('connection', (socket) => {
     if (!nombreLimpio) return;
     const privilegiado = esModOAdmin(socket.id);
     const salasVisibles = Array.from(salas.values()).filter(s => !s.oculta && !s.fija).length;
-    if (salasVisibles >= MAX_SALAS) { socket.emit('error_app', 'Ya existen 10 salas, el maximo permitido.'); return; }
+    if (salasVisibles >= MAX_SALAS) { socket.emit('error_app', `Ya existen ${MAX_SALAS} salas creadas, el máximo permitido. No se pueden crear más hasta que se elimine alguna.`); return; }
     if (!privilegiado && salasPropiasDe(socket) >= MAX_SALAS_POR_USUARIO) {
       socket.emit('error_app', `Ya estas en ${MAX_SALAS_POR_USUARIO} salas. Sal de alguna para poder crear otra.`);
       return;
