@@ -384,7 +384,8 @@ function renderBarraPrivado() {
   pintarLlamada();
 }
 
-const MAX_SALAS_CREABLES = 8; // 10 salas en total contando La Plaza y Staff
+const SALAS_FIJAS = 2;          // La Plaza y Staff
+const MAX_SALAS_CREABLES = 8;   // 10 salas en total contando La Plaza y Staff
 function salaActivaPermiteFotos() {
   const sl = salasDisponibles.find(x => x.id === salaActiva);
   return !!sl && !!sl.fotos;
@@ -680,7 +681,8 @@ function renderListaConectadosSala() {
 function renderListaSalas() {
   // El contador no incluye La Plaza (fija) ni la sala Staff (oculta)
   const salasVisiblesCount = salasDisponibles.filter(s => s.id !== 'staff' && !s.fija).length;
-  contadorSalas.textContent = `(${salasVisiblesCount}/${MAX_SALAS_CREABLES})`;
+  // Se cuentan también las dos salas fijas (La Plaza y Staff): 2/10 al empezar, 10/10 cuando ya no se pueden crear más
+  contadorSalas.textContent = `(${salasVisiblesCount + SALAS_FIJAS}/${MAX_SALAS_CREABLES + SALAS_FIJAS})`;
   // Con 10 salas no se muestra la opción de crear otra (hasta que se elimine alguna)
   const salasLlenas = salasVisiblesCount >= MAX_SALAS_CREABLES;
   formCrearSala.classList.toggle('oculto', salasLlenas);
