@@ -1,6 +1,6 @@
 // radio.js — la radio de La Plaza.
 // - Empieza SIEMPRE en silencio: nadie oye nada hasta que elige una emisora y pulsa play.
-// - Solo existe en la sala La Plaza (al irte a otra sala o a un privado, se pausa).
+// - Está disponible en TODAS las salas (La Plaza, Staff y las demás) y sigue sonando al cambiar de sala; en un chat privado se pausa.
 // - Se corta sola en cuanto hay una videollamada (pidiendo, recibiendo o en curso) y no se puede encender mientras dure.
 // - El audio llega directo desde la emisora al navegador de cada persona: no pasa por el servidor del chat.
 //
@@ -50,7 +50,7 @@ const EMISORAS = [
           <label class="radio-vol"><span aria-hidden="true">🔈</span><input type="range" min="0" max="100" step="1" aria-label="Volumen"><span aria-hidden="true">🔊</span></label>
         </div>
       </div>
-      <p class="radio-nota">Usa datos si estás con el móvil (unos 30 a 45 MB por hora). Se corta sola en las videollamadas y al salir de La Plaza.</p>`;
+      <p class="radio-nota">Usa datos si estás con el móvil (unos 30 a 45 MB por hora). Suena en todas las salas. Se corta sola en las videollamadas y en los chats privados.</p>`;
     document.body.appendChild(panel);
 
     const lista = panel.querySelector('.radio-lista');
@@ -176,17 +176,17 @@ const EMISORAS = [
   }
 
   // ---------- Vigilancia: solo en La Plaza y nunca con videollamada ----------
-  function enLaPlaza() {
+  function enUnaSala() {
     try {
-      return document.body.dataset.vista === 'chat' && salaActiva === 'plaza' && !privadoActivo;
+      return document.body.dataset.vista === 'chat' && !!salaActiva && !privadoActivo;
     } catch (e) { return false; }
   }
   setInterval(() => {
-    const visible = enLaPlaza();
+    const visible = enUnaSala();
     wrap.classList.toggle('oculto', !visible);
     if (!visible) {
       cerrarPanel();
-      if (estado === 'conectando' || estado === 'sonando') detener('📻 Radio en pausa: solo suena en La Plaza.');
+      if (estado === 'conectando' || estado === 'sonando') detener('📻 Radio en pausa: no suena dentro de un chat privado.');
     }
     if (llamadaOcupada() && (estado === 'conectando' || estado === 'sonando')) detener('📹 Videollamada en marcha: la radio se ha apagado.');
   }, 400);
