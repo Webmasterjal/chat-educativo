@@ -2205,8 +2205,24 @@ socket.on('autorespuestaPrivado', ({ canalId, de, rol, texto }) => {
   avisoEnPrivado(canalId, `${simboloRol(rol)} ${de} · 🤖 Respuesta automática: ${texto}`);
 });
 
+// ================== CUENTAS REGISTRADAS (STAFF) ==================
+const listaCuentasEl = document.getElementById('listaCuentas');
+const fechaCuenta = (iso) => iso ? new Date(iso).toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Madrid' }) + ' · ' + new Date(iso).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Madrid' }) : 'fecha desconocida';
+socket.on('listaCuentas', ({ total, mostradas, cuentas }) => {
+  document.getElementById('cuentasTotal').textContent = `(${total})`;
+  listaCuentasEl.innerHTML = cuentas.length
+    ? cuentas.map(c => `<div class="cuenta-fila"><span class="cuenta-nombre">${c.rol === 'admin' ? '👑 ' : c.rol === 'moderador' ? '🛡️ ' : ''}${escapar(c.usuario)}</span><span class="cuenta-fecha">${fechaCuenta(c.creado)}</span></div>`).join('') + (total > mostradas && !document.getElementById('cuentasBuscar').value ? `<p class="ayuda">Se muestran las ${mostradas} más recientes. Usa el buscador para encontrar otras.</p>` : '')
+    : '<p class="ayuda">No hay cuentas que coincidan.</p>';
+});
+let cuentasTemporizador = null;
+document.getElementById('cuentasBuscar').addEventListener('input', (e) => {
+  clearTimeout(cuentasTemporizador);
+  cuentasTemporizador = setTimeout(() => socket.emit('pedirCuentas', { busqueda: e.target.value }), 300);
+});
+
 document.getElementById('btnPanelMod').addEventListener('click', () => {
   modalMod.classList.remove('oculto');
+  socket.emit('pedirCuentas', { busqueda: document.getElementById('cuentasBuscar').value });
   socket.emit('pedirAutorespuesta');
   socket.emit('pedirUsuarios');
   socket.emit('pedirEquipo');

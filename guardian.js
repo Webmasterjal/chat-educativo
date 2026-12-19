@@ -155,4 +155,13 @@ function nombreReservado(usuario) {
   return RESERVADAS.some(r => limpio.includes(colapsar(r)));
 }
 
-module.exports = { analizar, normalizar, censurar, nombreReservado, PUNTOS };
+// Enlaces a plataformas de video o streaming (y similares): no se pueden publicar. Se detectan tambien los disfrazados (youtu . be, youtube[punto]com).
+const ENLACE_VIDEO = /(?:youtu\.be|youtube(?:-nocookie)?\.(?:com|es|net)|vimeo\.[a-z]|tiktok\.[a-z]|twitch\.(?:tv|com)|dailymotion\.[a-z]|dai\.ly|rumble\.com|odysee\.com|bitchute\.com|kick\.com|streamable\.com|facebook\.com\/(?:watch|reel|video)|fb\.watch|instagram\.com\/(?:reel|tv|p)\/|(?:twitter|x)\.com\/[^\s]+\/(?:video|status)|vk\.com\/video|ok\.ru\/video|netflix\.com|primevideo\.com|disneyplus\.com|hbomax\.com|pornhub\.|xvideos\.|xnxx\.|redtube\.|youporn\.|onlyfans\.com|mega\.nz|wetransfer\.com)/;
+function contieneEnlaceVideo(texto) {
+  let t = String(texto || '').toLowerCase().replace(/[\u200b-\u200f\u2060\ufeff]/g, '');
+  t = t.replace(/\s*[\(\[\{]?\s*(?:dot|punto)\s*[\)\]\}]?\s*/g, '.').replace(/\[\.\]|\(\.\)/g, '.').replace(/\s*\.\s*/g, '.').replace(/\s*\/\s*/g, '/');
+  t = t.replace(/hxxp/g, 'http');
+  return ENLACE_VIDEO.test(t);
+}
+
+module.exports = { analizar, normalizar, censurar, nombreReservado, contieneEnlaceVideo, PUNTOS };

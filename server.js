@@ -1650,6 +1650,13 @@ io.on('connection', (socket) => {
       return;
     }
 
+    // No se permiten enlaces a YouTube ni a ninguna plataforma de video (los videos se suben desde el propio dispositivo)
+    if (salaId !== 'staff' && guardian.contieneEnlaceVideo(textoLimpio)) {
+      socket.emit('error_app', '🚫 No se pueden enviar enlaces a vídeos de YouTube ni de otras plataformas. Si el vídeo lo tienes en tu dispositivo, puedes subirlo con el botón 📷 (cuando la sala lo permita).');
+      await registrarConducta(socket, ip, nick, salaId, { puntos: 2, motivo: 'Enlaces no permitidos', tipo: 'enlace', publico: false });
+      return;
+    }
+
     // El bot vigilante analiza todas las salas menos Staff
     if (salaId !== 'staff') {
       const an = guardian.analizar(textoLimpio, { dirigidoA: respuesta ? respuesta.nick : null });
@@ -2005,6 +2012,7 @@ io.on('connection', (socket) => {
     if (!socket.rooms.has(canalId)) return;
     const textoLimpio = String(texto || '').trim().slice(0, 400);
     if (!textoLimpio) return;
+    if (guardian.contieneEnlaceVideo(textoLimpio)) { socket.emit('error_app', '🚫 No se pueden enviar enlaces a vídeos de YouTube ni de otras plataformas. Si el vídeo lo tienes en tu dispositivo, puedes subirlo (si los dos habéis activado las fotos y vídeos en este privado).'); return; }
     const lista = textosPrivados.get(canalId) || [];
     lista.push({ nick: usuariosConectados.get(socket.id), texto: textoLimpio });
     if (lista.length > 10) lista.shift();
@@ -2250,6 +2258,19 @@ io.on('connection', (socket) => {
   socket.on('pedirEquipo', async () => {
     if (!esModOAdmin(socket.id)) return;
     try { socket.emit('listaEquipo', await datosEquipo()); } catch (e) { console.error('Equipo:', e.message); }
+  });
+
+  // ---- Cuentas registradas y fecha de creacion (solo administracion y moderacion; sin correos ni contraseñas) ----
+  socket.on('pedirCuentas', async ({ busqueda } = {}) => {
+    if (!esModOAdmin(socket.id) || !usuariosCol) return;
+    try {
+      const docs = await usuariosCol.find({}, { projection: { usuario: 1, creado: 1, rol: 1 } }).toArray();
+      const q = String(busqueda || '').trim().toLowerCase().slice(0, 30);
+      const todas = docs.map(d => ({ usuario: d.usuario, creado: d.creado ? new Date(d.creado).toISOString() : null, rol: d.rol || 'usuario' }))
+        .sort((a, b) => (b.creado || '').localeCompare(a.creado || ''));
+      const filtradas = q ? todas.filter(c => String(c.usuario).toLowerCase().includes(q)) : todas;
+      socket.emit('listaCuentas', { total: todas.length, mostradas: Math.min(filtradas.length, 300), cuentas: filtradas.slice(0, 300) });
+    } catch (e) { console.error('Cuentas:', e.message); }
   });
 
   socket.on('pedirUsuarios', () => {

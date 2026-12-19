@@ -409,6 +409,12 @@
         <button type="button" id="btnCerrarMod" class="modal-cerrar">✕</button>
       </div>
       <div class="modal-cuerpo">
+        <div id="seccionCuentas" class="solo-staff-bloque">
+          <p class="panel-admin-subtitulo">👥 Cuentas registradas <span id="cuentasTotal"></span></p>
+          <p class="ayuda">Solo las cuentas registradas (no los invitados), de la más nueva a la más antigua, con la fecha en la que se crearon.</p>
+          <input type="search" id="cuentasBuscar" class="cuentas-buscar" placeholder="Buscar un nombre…" maxlength="30" autocomplete="off">
+          <div id="listaCuentas" class="cuentas-lista"></div>
+        </div>
         <div id="seccionAuto" class="panel-admin">
           <p class="panel-admin-subtitulo">🤖 Respuesta automática en privados</p>
           <p class="ayuda">Solo funciona en chats privados y solo mientras estés «ocupado/a». Si estás disponible, no se envía nada. Quien te escriba recibirá tu frase una sola vez por chat.</p>

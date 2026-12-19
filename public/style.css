@@ -1353,3 +1353,13 @@ body.acceso-desde-chat .btn-solo-entrada { display: none; }
 .auto-fila select { padding: 6px 8px; border-radius: 10px; border: 2px solid var(--borde); background: var(--fondo); color: var(--tinta); font-size: 13px; }
 .auto-etiqueta { display: block; margin: 12px 0 4px; font-size: 12px; font-weight: 700; color: var(--tinta-suave); }
 .auto-frase { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 12px; border: 2px solid var(--borde); background: var(--fondo); color: var(--tinta); font: inherit; font-size: 13.5px; resize: vertical; margin-bottom: 8px; }
+
+/* Panel del staff: cuentas registradas */
+.solo-staff-bloque { display: none; }
+body.es-staff .solo-staff-bloque { display: block; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px dashed var(--borde); }
+.cuentas-buscar { width: 100%; box-sizing: border-box; padding: 9px 12px; border-radius: 12px; border: 2px solid var(--borde); background: var(--fondo); color: var(--tinta); font: inherit; font-size: 14px; margin: 6px 0 8px; }
+.cuentas-lista { max-height: 220px; overflow-y: auto; border: 1px solid var(--borde); border-radius: 12px; background: var(--fondo); }
+.cuenta-fila { display: flex; justify-content: space-between; gap: 10px; padding: 7px 12px; font-size: 13px; border-bottom: 1px solid var(--borde); }
+.cuenta-fila:last-child { border-bottom: 0; }
+.cuenta-nombre { font-weight: 700; overflow-wrap: anywhere; }
+.cuenta-fecha { color: var(--tinta-suave); white-space: nowrap; font-size: 12px; }
