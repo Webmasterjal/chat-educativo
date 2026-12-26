@@ -164,4 +164,79 @@ function contieneEnlaceVideo(texto) {
   return ENLACE_VIDEO.test(t);
 }
 
-module.exports = { analizar, normalizar, censurar, nombreReservado, contieneEnlaceVideo, PUNTOS };
+
+// ============================================================================================
+// MENORES: tolerancia cero. Este chat es solo para mayores de 18 años.
+//  - nombreMenor(usuario): nombres de cuenta que sugieren un menor (edades menores de 18, años de nacimiento que dan
+//    menos de 18, palabras como nene/niña/peque...) o que hacen referencia a la pederastia.
+//  - analizarMenores(texto): mensajes con contenido sobre abuso infantil, personas que dicen ser menores o palabras infantiles.
+// ============================================================================================
+const NUMEROS_PALABRA = { un: 1, uno: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10, once: 11, doce: 12, trece: 13, catorce: 14, quince: 15, dieciseis: 16, diecisiete: 17 };
+const PEDOFILIA_PALABRAS = ['pederasta', 'pederastas', 'pederastia', 'pedofilo', 'pedofila', 'pedofilos', 'pedofilas', 'pedofilia', 'lolicon', 'shotacon', 'lolita', 'lolitas', 'pedobear', 'jailbait', 'preteen', 'pedophile', 'pedophilia', 'paidofilia'];
+const PEDOFILIA_REGEX_PALABRAS = new RegExp('(?:^| )(?:' + PEDOFILIA_PALABRAS.filter(Boolean).map(w => colapsar(w)).join('|') + ')(?= |$)');
+const MENORES_OBJ = '(?:menores?|menores de edad|ninos?|ninas?|nenes?|nenas?|nenitos?|nenitas?|crios?|chiquill[oa]s?|chavalines?|adolescentes?|preadolescentes?|peques?|colegial(?:es|as?)?)';
+const PEDOFILIA_FRASES = [
+  new RegExp('(?:sexo|porno|pornografia|fotos|videos?|desnud[oa]s?|nudes?|follar|violar|abusar|tocar|tocamientos?) (?:con|de|a|sobre) (?:los |las |unos |unas )?' + MENORES_OBJ),
+  new RegExp('(?:me gustan|me excitan|me atraen|busco|quiero|prefiero|adoro|deseo) (?:a )?(?:los |las |unos |unas )?' + MENORES_OBJ),
+  new RegExp('(?:abuso|violacion|explotacion|trata|pornografia|prostitucion|acoso|grooming) (?:de |a |sexual de |sexual a |infantil)(?:los |las )?(?:menores?|ninos?|ninas?|infantil)?'),
+  /(?:pornografia|porno|sexo|abuso) infantil/, /child (?:porn|abuse|sex)/, /(?:^| )cp (?:links?|fotos|videos?|vendo|compro|cambio)/
+];
+const INFANTILES = ['nene', 'nena', 'nenes', 'nenas', 'nenito', 'nenita', 'nenitos', 'nenitas', 'nino', 'nina', 'ninos', 'ninas', 'ninito', 'ninita', 'ninitos', 'ninitas', 'ninez', 'crio', 'crios', 'chiquillo', 'chiquilla', 'chiquillos', 'chiquillas', 'chiquitin', 'chiquitina', 'peque', 'peques', 'mocoso', 'mocosa', 'mocosos', 'mocosas', 'adolescente', 'adolescentes', 'preadolescente', 'preadolescentes', 'colegial', 'colegiala', 'colegiales', 'colegialas', 'chavalin', 'chavalina', 'bebito', 'bebita', 'kid', 'kids', 'kiddo', 'teen', 'teens', 'teenager', 'minor'];
+const INFANTILES_REGEX = new RegExp('(?:^| )(?:' + INFANTILES.map(colapsar).join('|') + ')(?= |$)');
+function anyoActual() { return new Date().getFullYear(); }
+
+function numeroDe(txt) {
+  const t = String(txt).trim();
+  if (/^\d+$/.test(t)) return parseInt(t, 10);
+  return NUMEROS_PALABRA[t] !== undefined ? NUMEROS_PALABRA[t] : null;
+}
+
+function analizarMenores(texto) {
+  const crudo = String(texto || '');
+  const sd = sinTildes(crudo).replace(/[\u200b-\u200f\u2060\ufeff]/g, '');
+  const tl = sd.replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim(); // letras y numeros, sin tildes
+  const norm = normalizar(crudo);                                           // letras solas, con trucos deshechos
+  // 1) Abuso o sexualizacion de menores
+  for (const r of PEDOFILIA_FRASES) { const m = r.exec(tl); if (m) return { nivel: 'pedofilia', termino: m[0] }; }
+  { const m = PEDOFILIA_REGEX_PALABRAS.exec(norm); if (m) return { nivel: 'pedofilia', termino: m[0].trim() }; }
+  // 2) Alguien que dice ser menor
+  const NUM = '(\\d{1,2}|un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieciseis|diecisiete)';
+  const edad = new RegExp('(?:^| )(?:tengo|tenia|cumplo|cumpli|acabo de cumplir|voy a cumplir|casi tengo)(?: ya| solo| solamente| apenas)? ' + NUM + '(?: anos| anitos| ano| primaveras)(?= |$)(?! (?:de|como|trabajando|viviendo|aqui|en|casad[oa]|que|desde|con|sin))').exec(tl);
+  if (edad) { const n = numeroDe(edad[1]); if (n !== null && n < 18) return { nivel: 'menor_declarado', termino: edad[0].trim() }; }
+  const edad2 = /(?:^| )mi edad (?:es|son) (\d{1,2})(?: |$)/.exec(tl); if (edad2 && parseInt(edad2[1], 10) < 18) return { nivel: 'menor_declarado', termino: edad2[0].trim() };
+  if (/(?:^| )soy (?:un |una |aun |todavia |todavia un |todavia una )?(?:menor|menor de edad|nino|nina|nene|nena|adolescente|chico menor|chica menor)(?: |$)/.test(tl)) return { nivel: 'menor_declarado', termino: 'soy menor' };
+  if (/(?:^| )no (?:he |he cumplido|tengo) (?:cumplido )?(?:los )?18(?: anos)?(?: |$)/.test(tl) || /(?:^| )soy menor de 18(?: |$)/.test(tl) || /(?:^| )(?:todavia|aun) no soy mayor de edad/.test(tl)) return { nivel: 'menor_declarado', termino: 'no soy mayor de 18' };
+  const nac = /(?:naci|nacido|nacida|nacimiento)(?: en| el| del| de)? (?:[a-z0-9 ]{0,12}?)(20\d\d)(?: |$)/.exec(tl);
+  if (nac && parseInt(nac[1], 10) >= anyoActual() - 17) return { nivel: 'menor_declarado', termino: nac[0].trim() };
+  // 3) Palabras que hacen referencia a menores (nene, nena, niño, niña, peque...)
+  { const m = INFANTILES_REGEX.exec(norm); if (m) return { nivel: 'palabra_infantil', termino: m[0].trim() }; }
+  return null;
+}
+
+// Nombres de cuenta: devuelve null si esta bien, o un motivo interno si no.
+function nombreMenor(usuario) {
+  const crudo = String(usuario || '');
+  const bajo = crudo.toLowerCase();
+  // numeros: cualquier numero menor de 18 (09, 15...) o un año de nacimiento que dé menos de 18
+  const minAnyo = anyoActual() - 17;
+  const runs = bajo.match(/\d+/g) || [];
+  for (const r of runs) {
+    const v = parseInt(r, 10);
+    if (r.length <= 2 && v < 18) return 'edad';
+    if (r.length === 4 && v >= minAnyo && v < 2100) return 'anyo';
+    if (r.length === 3 && v < 18) return 'edad';
+  }
+  // el nick no puede llevar numeros escritos con letras de menores (diez... diecisiete) como palabra suelta
+  const piezas = crudo.replace(/([a-záéíóúüñ])([A-ZÁÉÍÓÚÜÑ])/g, '$1 $2').split(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+/).filter(Boolean).map(sinTildes);
+  const NUM_NICK = ['once', 'doce', 'trece', 'catorce', 'quince', 'dieciseis', 'diecisiete'];
+  if (piezas.some(p => NUM_NICK.includes(p))) return 'edad';
+  // palabras infantiles
+  const limpio = sinTildes(bajo).replace(/[0134578$!@]/g, (c) => LEET[c] || (c === '@' ? 'a' : c)).replace(/[^a-z]/g, '').replace(/(.)\1+/g, '$1');
+  if (/nene|nena|peque|ninit|chiquill|chiquitin|mocos[oa]|chavalin|bebit[oa]|lolicon|shotacon|lolita|pedofil|pederast|pedophil|pedobear|jailbait|preteen|adolescent|colegial/.test(limpio)) return 'palabra';
+  if (/ni[ñn]/.test(bajo) && /ñ/.test(bajo)) return 'palabra';
+  const baseInfantiles = ['nino', 'nina', 'ninos', 'ninas', 'crio', 'crios', 'kid', 'kids', 'kiddo', 'teen', 'teens', 'menor', 'menores', 'minor', 'bebe', 'baby'];
+  if (piezas.some(p => baseInfantiles.includes(colapsar(p)) || baseInfantiles.includes(p))) return 'palabra';
+  return null;
+}
+
+module.exports = { analizar, normalizar, censurar, nombreReservado, contieneEnlaceVideo, nombreMenor, analizarMenores, PUNTOS };

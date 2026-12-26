@@ -312,7 +312,7 @@ const ANIMALES = ['Zorro', 'Colibri', 'Delfin', 'Lince', 'Buho', 'Nutria', 'Halc
 function generarNick() {
   const a = ADJETIVOS[Math.floor(Math.random() * ADJETIVOS.length)];
   const n = ANIMALES[Math.floor(Math.random() * ANIMALES.length)];
-  const num = Math.floor(Math.random() * 90) + 10;
+  const num = Math.floor(Math.random() * 82) + 18; // nunca un numero menor de 18
   return `${a}${n}${num}`;
 }
 
@@ -955,10 +955,11 @@ function decirComoBot(salaId, texto) {
 }
 
 // Bloqueo del bot por IP y por cuenta, escalado 1 h -> 24 h -> 72 h. Solo lo ve la persona bloqueada; al staff le queda anotado.
-async function bloquearPorBot(socket, ip, nick, motivo, salaId) {
+async function bloquearPorBot(socket, ip, nick, motivo, salaId, opc = {}) {
   const ahora = Date.now();
   const previos = (bloqueosDelBot.get(ip) || []).filter(t => ahora - t < 7 * 24 * 60 * 60 * 1000);
-  const horas = HORAS_BLOQUEO_BOT[Math.min(previos.length, HORAS_BLOQUEO_BOT.length - 1)];
+  const escala = opc.escala || HORAS_BLOQUEO_BOT;
+  const horas = opc.horas || escala[Math.min(previos.length, escala.length - 1)];
   previos.push(ahora);
   bloqueosDelBot.set(ip, previos);
   const expira = ahora + horas * 60 * 60 * 1000;
@@ -974,7 +975,21 @@ async function bloquearPorBot(socket, ip, nick, motivo, salaId) {
   socket.emit('estasBaneado', avisoBloqueo(datos));
   socket.disconnect(true);
   const dur = horas === 1 ? '1 hora' : textoDuracion(horas);
-  avisarAlStaff(`🤖 Vigilante: ${nick} bloqueado ${dur} · ${motivo}${salaId ? ' · en "' + nombreDeSala(salaId) + '"' : ''}`);
+  avisarAlStaff(`${opc.urgente ? '🚨 MENORES' : '🤖 Vigilante'}: ${nick} bloqueado ${dur} · ${motivo}${salaId ? ' · en "' + nombreDeSala(salaId) + '"' : ' · en un chat privado'}${opc.extra || ''}`);
+}
+
+// Menores y pederastia: tolerancia cero. Sin avisos previos: el mensaje no se publica y la persona se bloquea al momento.
+const MOTIVOS_MENORES = {
+  pedofilia: 'Contenido relacionado con menores o abuso infantil (tolerancia cero)',
+  menor_declarado: 'Indicas ser menor de edad: este chat es solo para mayores de 18 años',
+  palabra_infantil: 'Uso de palabras que hacen referencia a menores: este chat es solo para mayores de 18 años'
+};
+async function accionMenores(socket, ip, nick, salaId, mn, texto) {
+  const grave = mn.nivel !== 'palabra_infantil';
+  await bloquearPorBot(socket, ip, nick, MOTIVOS_MENORES[mn.nivel], salaId, {
+    horas: grave ? 168 : null, escala: [24, 72, 168], urgente: true,
+    extra: grave ? ` · Texto: «${String(texto).replace(/\s+/g, ' ').slice(0, 120)}» · Si hay indicios de delito, valorad comunicarlo a las autoridades.` : ''
+  });
 }
 
 // Anota conducta inadecuada de una persona y decide: nada, aviso o bloqueo. Devuelve { bloqueado }.
@@ -1225,6 +1240,7 @@ io.on('connection', (socket) => {
       return;
     }
     if (guardian.nombreReservado(u)) { socket.emit('error_app', 'Ese nombre no está disponible: los nombres que se parecen a moderador, administrador, staff o similares están reservados. Elige otro.'); return; }
+    if (guardian.nombreMenor(u)) { socket.emit('error_app', 'Ese nombre no está permitido. Este chat es solo para mayores de 18 años: no se aceptan nombres con números menores de 18, años de nacimiento recientes ni palabras que sugieran un menor. Elige otro nombre.'); return; }
     const errorContrasena = recuperacion.validarContrasena(p, uClave);
     if (errorContrasena) { socket.emit('error_app', errorContrasena); return; }
     let correo = null;
@@ -1650,6 +1666,12 @@ io.on('connection', (socket) => {
       return;
     }
 
+    // MENORES: tolerancia cero (nombres, edades y palabras). El staff queda fuera de esta vigilancia.
+    if (salaId !== 'staff' && !esModOAdmin(socket.id)) {
+      const mn = guardian.analizarMenores(textoLimpio);
+      if (mn) { await accionMenores(socket, ip, nick, salaId, mn, textoLimpio); return; }
+    }
+
     // No se permiten enlaces a YouTube ni a ninguna plataforma de video (los videos se suben desde el propio dispositivo)
     if (salaId !== 'staff' && guardian.contieneEnlaceVideo(textoLimpio)) {
       socket.emit('error_app', '🚫 No se pueden enviar enlaces a vídeos de YouTube ni de otras plataformas. Si el vídeo lo tienes en tu dispositivo, puedes subirlo con el botón 📷 (cuando la sala lo permita).');
@@ -1736,6 +1758,7 @@ io.on('connection', (socket) => {
       return;
     }
     if (guardian.nombreReservado(u)) { socket.emit('error_app', 'Ese nombre está reservado: nadie puede usar nombres que se parezcan a moderador, administrador o staff (el equipo se reconoce por su símbolo).'); return; }
+    if (guardian.nombreMenor(u)) { socket.emit('error_app', 'Ese nombre no está permitido: no se aceptan nombres con números menores de 18, años de nacimiento recientes ni palabras que sugieran un menor.'); return; }
     { const e = recuperacion.validarContrasena(p, null); if (e) { socket.emit('error_app', e); return; } }
     try {
       const hash = await bcrypt.hash(p, 10);
@@ -2012,6 +2035,10 @@ io.on('connection', (socket) => {
     if (!socket.rooms.has(canalId)) return;
     const textoLimpio = String(texto || '').trim().slice(0, 400);
     if (!textoLimpio) return;
+    if (!esModOAdmin(socket.id)) {
+      const mnp = guardian.analizarMenores(textoLimpio);
+      if (mnp) { accionMenores(socket, obtenerIP(socket), usuariosConectados.get(socket.id), null, mnp, textoLimpio); return; }
+    }
     if (guardian.contieneEnlaceVideo(textoLimpio)) { socket.emit('error_app', '🚫 No se pueden enviar enlaces a vídeos de YouTube ni de otras plataformas. Si el vídeo lo tienes en tu dispositivo, puedes subirlo (si los dos habéis activado las fotos y vídeos en este privado).'); return; }
     const lista = textosPrivados.get(canalId) || [];
     lista.push({ nick: usuariosConectados.get(socket.id), texto: textoLimpio });
@@ -2266,7 +2293,7 @@ io.on('connection', (socket) => {
     try {
       const docs = await usuariosCol.find({}, { projection: { usuario: 1, creado: 1, rol: 1 } }).toArray();
       const q = String(busqueda || '').trim().toLowerCase().slice(0, 30);
-      const todas = docs.map(d => ({ usuario: d.usuario, creado: d.creado ? new Date(d.creado).toISOString() : null, rol: d.rol || 'usuario' }))
+      const todas = docs.map(d => ({ usuario: d.usuario, creado: d.creado ? new Date(d.creado).toISOString() : null, rol: d.rol || 'usuario', revisar: !!guardian.nombreMenor(d.usuario) }))
         .sort((a, b) => (b.creado || '').localeCompare(a.creado || ''));
       const filtradas = q ? todas.filter(c => String(c.usuario).toLowerCase().includes(q)) : todas;
       socket.emit('listaCuentas', { total: todas.length, mostradas: Math.min(filtradas.length, 300), cuentas: filtradas.slice(0, 300) });

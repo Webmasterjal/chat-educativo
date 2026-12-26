@@ -2211,7 +2211,7 @@ const fechaCuenta = (iso) => iso ? new Date(iso).toLocaleDateString('es-ES', { d
 socket.on('listaCuentas', ({ total, mostradas, cuentas }) => {
   document.getElementById('cuentasTotal').textContent = `(${total})`;
   listaCuentasEl.innerHTML = cuentas.length
-    ? cuentas.map(c => `<div class="cuenta-fila"><span class="cuenta-nombre">${c.rol === 'admin' ? '👑 ' : c.rol === 'moderador' ? '🛡️ ' : ''}${escapar(c.usuario)}</span><span class="cuenta-fecha">${fechaCuenta(c.creado)}</span></div>`).join('') + (total > mostradas && !document.getElementById('cuentasBuscar').value ? `<p class="ayuda">Se muestran las ${mostradas} más recientes. Usa el buscador para encontrar otras.</p>` : '')
+    ? cuentas.map(c => `<div class="cuenta-fila"><span class="cuenta-nombre">${c.rol === 'admin' ? '👑 ' : c.rol === 'moderador' ? '🛡️ ' : ''}${c.revisar ? '<span title="El nombre podría sugerir un menor: revisar">⚠️</span> ' : ''}${escapar(c.usuario)}</span><span class="cuenta-fecha">${fechaCuenta(c.creado)}</span></div>`).join('') + (total > mostradas && !document.getElementById('cuentasBuscar').value ? `<p class="ayuda">Se muestran las ${mostradas} más recientes. Usa el buscador para encontrar otras.</p>` : '')
     : '<p class="ayuda">No hay cuentas que coincidan.</p>';
 });
 let cuentasTemporizador = null;
