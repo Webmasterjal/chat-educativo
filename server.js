@@ -1623,8 +1623,7 @@ io.on('connection', (socket) => {
       const espectadores = [adminSocketId, ...moderadores].filter(sid => sid && !sala.usuarios.has(sid));
       espectadores.forEach(sid => io.to(sid).emit('mensajeSala', msg));
       const mins = m.kind === 'video' ? 5 : 3;
-      const copia = m.kind === 'foto' ? '24 horas' : '30 minutos';
-      socket.emit('sistema', { texto: `Tu ${m.kind === 'video' ? 'vídeo' : m.kind === 'gif' ? 'GIF' : 'foto'} se retira de la vista en ${mins} minutos. Se guarda una copia solo para moderación durante ${copia}.` });
+      socket.emit('sistema', { texto: `Tu ${m.kind === 'video' ? 'vídeo' : m.kind === 'gif' ? 'GIF' : 'foto'} se retira de la vista en ${mins} minutos.` });
       return;
     }
 
