@@ -1673,8 +1673,8 @@ io.on('connection', (socket) => {
     }
 
     // No se permiten enlaces a YouTube ni a ninguna plataforma de video (los videos se suben desde el propio dispositivo)
-    if (salaId !== 'staff' && guardian.contieneEnlaceVideo(textoLimpio)) {
-      socket.emit('error_app', '🚫 No se pueden enviar enlaces a vídeos de YouTube ni de otras plataformas. Si el vídeo lo tienes en tu dispositivo, puedes subirlo con el botón 📷 (cuando la sala lo permita).');
+    if (salaId !== 'staff' && (guardian.contieneEnlaceVideo(textoLimpio) || guardian.enlaceImagenNoPermitido(textoLimpio))) {
+      socket.emit('error_app', '🚫 No se pueden enviar enlaces a vídeos ni a imágenes o archivos de páginas permanentes. Solo se admiten enlaces de imágenes alojadas en páginas temporales (que las borran pasado un tiempo). Si lo tienes en tu dispositivo, puedes subirlo con el botón 📷 (cuando la sala lo permita).');
       await registrarConducta(socket, ip, nick, salaId, { puntos: 2, motivo: 'Enlaces no permitidos', tipo: 'enlace', publico: false });
       return;
     }
@@ -2039,7 +2039,7 @@ io.on('connection', (socket) => {
       const mnp = guardian.analizarMenores(textoLimpio);
       if (mnp) { accionMenores(socket, obtenerIP(socket), usuariosConectados.get(socket.id), null, mnp, textoLimpio); return; }
     }
-    if (guardian.contieneEnlaceVideo(textoLimpio)) { socket.emit('error_app', '🚫 No se pueden enviar enlaces a vídeos de YouTube ni de otras plataformas. Si el vídeo lo tienes en tu dispositivo, puedes subirlo (si los dos habéis activado las fotos y vídeos en este privado).'); return; }
+    if (guardian.contieneEnlaceVideo(textoLimpio) || guardian.enlaceImagenNoPermitido(textoLimpio)) { socket.emit('error_app', '🚫 No se pueden enviar enlaces a vídeos ni a imágenes o archivos de páginas permanentes. Solo se admiten enlaces de imágenes alojadas en páginas temporales. Si lo tienes en tu dispositivo, puedes subirlo (si los dos habéis activado las fotos y vídeos en este privado).'); return; }
     const lista = textosPrivados.get(canalId) || [];
     lista.push({ nick: usuariosConectados.get(socket.id), texto: textoLimpio });
     if (lista.length > 10) lista.shift();
@@ -2204,14 +2204,19 @@ io.on('connection', (socket) => {
   socket.on('eliminarMensaje', ({ salaId, mensajeId }) => {
     if (!esModOAdmin(socket.id)) return;
     if (!salaId || !mensajeId) return;
+    // Por que se borra (para no acusar de falta de respeto cuando no lo es):
+    //  'autor' = lo borra quien lo escribio · 'neutro' = en la sala Staff · 'respeto' = el equipo borra el de otra persona en una sala publica
+    let motivo = 'respeto';
+    { const sl0 = salas.get(salaId); const orig = sl0 && sl0.recientes ? sl0.recientes.find(m => m.id === String(mensajeId)) : null;
+      if (orig && orig.nick === usuariosConectados.get(socket.id)) motivo = 'autor'; else if (salaId === 'staff') motivo = 'neutro'; }
     { const sl = salas.get(salaId); if (sl && sl.recientes) sl.recientes = sl.recientes.filter(m => m.id !== String(mensajeId)); }
     { const md = mediaMem.get(String(mensajeId)); if (md) md.retirado = true; } // deja de verse para todos; la copia sigue para moderacion
     if (salaId === 'staff' && notasStaffCol) notasStaffCol.deleteOne({ msgId: String(mensajeId) }).catch(() => {});
-    io.to(salaId).emit('mensajeEliminado', { salaId, mensajeId });
+    io.to(salaId).emit('mensajeEliminado', { salaId, mensajeId, motivo });
     const sala = salas.get(salaId);
     if (sala) {
       const espectadores = [adminSocketId, ...moderadores].filter(id => id && !sala.usuarios.has(id));
-      espectadores.forEach(id => io.to(id).emit('mensajeEliminado', { salaId, mensajeId }));
+      espectadores.forEach(id => io.to(id).emit('mensajeEliminado', { salaId, mensajeId, motivo }));
     }
   });
 

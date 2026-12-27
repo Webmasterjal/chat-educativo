@@ -587,7 +587,7 @@ function renderMensajes(conservarScrollEn) {
       div.className = 'mensaje' + (item.nick === miNick ? ' propio' : '');
       div.innerHTML = `
         <div class="nick" style="color:${colorDeNick(item.nick)}">${miniAvatarHTML(item.nick, item.registrado)}${simboloRol(item.rol) ? simboloRol(item.rol) + ' ' : ''}${escapar(item.nick)}</div>
-        <p class="imagen-eliminada">[Mensaje eliminado por infringir la norma de respeto]</p>
+        <p class="imagen-eliminada">${item.motivoEliminado === 'autor' ? '[Mensaje eliminado por su autor/a]' : item.motivoEliminado === 'neutro' ? '[Mensaje eliminado]' : '[Mensaje eliminado por infringir la norma de respeto]'}</p>
         <div class="hora">${item.hora}</div>
       `;
       chat.appendChild(div);
@@ -881,11 +881,11 @@ socket.on('mensajeSala', (msg) => {
   }
 });
 
-socket.on('mensajeEliminado', ({ salaId, mensajeId }) => {
+socket.on('mensajeEliminado', ({ salaId, mensajeId, motivo }) => {
   const lista = mensajesPorSala[salaId];
   if (!lista) return;
   const msg = lista.find(m => m.id === mensajeId);
-  if (msg) msg.eliminadoManual = true;
+  if (msg) { msg.eliminadoManual = true; msg.motivoEliminado = motivo || 'respeto'; }
   if (salaVisible(salaId)) renderMensajes();
 });
 

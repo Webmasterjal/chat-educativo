@@ -232,11 +232,38 @@ function nombreMenor(usuario) {
   if (piezas.some(p => NUM_NICK.includes(p))) return 'edad';
   // palabras infantiles
   const limpio = sinTildes(bajo).replace(/[0134578$!@]/g, (c) => LEET[c] || (c === '@' ? 'a' : c)).replace(/[^a-z]/g, '').replace(/(.)\1+/g, '$1');
-  if (/nene|nena|peque|ninit|chiquill|chiquitin|mocos[oa]|chavalin|bebit[oa]|lolicon|shotacon|lolita|pedofil|pederast|pedophil|pedobear|jailbait|preteen|adolescent|colegial/.test(limpio)) return 'palabra';
+  if (/joven|mozalbet|mozuel|mocit|mocet|mozon|muchach|chaval|chiquit|rapaz|pibit|zagal|pipiol|nene|nena|peque|ninit|chiquill|chiquitin|mocos[oa]|chavalin|bebit[oa]|lolicon|shotacon|lolita|pedofil|pederast|pedophil|pedobear|jailbait|preteen|adolescent|colegial/.test(limpio)) return 'palabra';
   if (/ni[ñn]/.test(bajo) && /ñ/.test(bajo)) return 'palabra';
-  const baseInfantiles = ['nino', 'nina', 'ninos', 'ninas', 'crio', 'crios', 'kid', 'kids', 'kiddo', 'teen', 'teens', 'menor', 'menores', 'minor', 'bebe', 'baby'];
+  const baseInfantiles = ['mozo', 'moza', 'mozos', 'mozas', 'chico', 'chica', 'chicos', 'chicas', 'pibe', 'piba', 'pibes', 'pibas', 'rapaz', 'rapazas', 'lad', 'lass', 'boy', 'girl', 'nino', 'nina', 'ninos', 'ninas', 'crio', 'crios', 'kid', 'kids', 'kiddo', 'teen', 'teens', 'menor', 'menores', 'minor', 'bebe', 'baby'];
   if (piezas.some(p => baseInfantiles.includes(colapsar(p)) || baseInfantiles.includes(p))) return 'palabra';
   return null;
 }
 
-module.exports = { analizar, normalizar, censurar, nombreReservado, contieneEnlaceVideo, nombreMenor, analizarMenores, PUNTOS };
+// ============================================================================================
+// ENLACES A IMAGENES Y ARCHIVOS: solo se permiten los de paginas TEMPORALES (que borran el archivo pasado un tiempo).
+// Para añadir una pagina permitida, ponla en ENLACES_TEMPORALES_OK (solo si se ha comprobado que borra siempre lo que se sube).
+// Los enlaces normales a paginas web (noticias, Wikipedia...) no se tocan.
+// ============================================================================================
+const ENLACES_TEMPORALES_OK = [
+  'litterbox.catbox.moe', 'litter.catbox.moe', // Litterbox: archivos temporales de 1 h, 12 h, 24 h o 72 h (catbox.moe a secas es permanente y NO esta permitido)
+  'uguu.se',                                   // Uguu: los archivos se borran a las 3 horas
+  'imagenes-temporales.com'                    // Imágenes Temporales: servidor temporal de imágenes (indicado por la administración)
+];
+const HOSTS_PERMANENTES = ['imgur.com', 'postimg.cc', 'postimages.org', 'ibb.co', 'imgbb.com', 'flickr.com', 'flic.kr', 'pinterest.com', 'pinterest.es', 'pin.it', 'photobucket.com', 'tinypic.com', 'imgbox.com', 'imageshack.com', 'imageshack.us', 'gyazo.com', 'prnt.sc', 'prntscr.com', 'giphy.com', 'tenor.com', 'discordapp.com', 'discordapp.net', 'tumblr.com', 'fbcdn.net', 'twimg.com', 'redd.it', 'redditmedia.com', 'drive.google.com', 'photos.google.com', 'photos.app.goo.gl', 'dropbox.com', 'onedrive.live.com', '1drv.ms', 'icloud.com', 'imagebam.com', 'imgflip.com', 'telegra.ph', 'catbox.moe', 'pixeldrain.com', 'gofile.io', 'mediafire.com', 'we.tl', 'freeimage.host', 'lensdump.com', 'imgchest.com', 'wikimedia.org', 'unsplash.com', 'pexels.com', 'pixabay.com'];
+const EXT_ARCHIVO = /\.(?:jpe?g|png|gif|webp|bmp|svg|avif|heic|tiff?|mp4|mov|webm|avi|mkv|m4v|mp3|wav|ogg|zip|rar|7z|pdf|apk|exe)(?:$|[?#])/;
+function hostEn(host, lista) { return lista.some(d => host === d || host.endsWith('.' + d)); }
+function enlaceImagenNoPermitido(texto) {
+  let t = String(texto || '').toLowerCase().replace(/[\u200b-\u200f\u2060\ufeff]/g, '');
+  t = t.replace(/\s*[\(\[\{]?\s*(?:dot|punto)\s*[\)\]\}]?\s*/g, '.').replace(/\[\.\]|\(\.\)/g, '.').replace(/\s*\.\s*/g, '.').replace(/\s*\/\s*/g, '/').replace(/hxxp/g, 'http');
+  const re = /(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})(\/[^\s]*)?/g;
+  let m;
+  while ((m = re.exec(t))) {
+    const host = m[1].replace(/^www\./, ''), ruta = m[2] || '';
+    if (hostEn(host, ENLACES_TEMPORALES_OK)) continue;
+    if (hostEn(host, HOSTS_PERMANENTES)) return true;
+    if (EXT_ARCHIVO.test(ruta)) return true;
+  }
+  return false;
+}
+
+module.exports = { analizar, normalizar, censurar, nombreReservado, contieneEnlaceVideo, enlaceImagenNoPermitido, nombreMenor, analizarMenores, PUNTOS };
