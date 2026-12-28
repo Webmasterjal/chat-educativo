@@ -1363,3 +1363,11 @@ body.es-staff .solo-staff-bloque { display: block; margin-bottom: 18px; padding-
 .cuenta-fila:last-child { border-bottom: 0; }
 .cuenta-nombre { font-weight: 700; overflow-wrap: anywhere; }
 .cuenta-fecha { color: var(--tinta-suave); white-space: nowrap; font-size: 12px; }
+
+/* Estados de las personas */
+.punto-conexion.estado-disponible { background: #22C55E; }
+.punto-conexion.estado-ausente { background: #F59E0B; }
+.punto-conexion.estado-ocupado { background: #EF4444; }
+.menu-estado { padding: 8px 12px 6px; border-bottom: 1px dashed var(--borde); margin-bottom: 4px; }
+.menu-estado label { display: block; font-size: 11.5px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: var(--tinta-suave); margin-bottom: 4px; }
+.menu-estado select { width: 100%; padding: 8px 10px; border-radius: 10px; border: 2px solid var(--borde); background: var(--fondo); color: var(--tinta); font: inherit; font-size: 13.5px; }

@@ -360,12 +360,14 @@ async function conectarDB() {
   tokensCuentaCol = cliente.db('chat_educativo').collection('tokensCuenta');
   historialBloqueosCol = cliente.db('chat_educativo').collection('historialBloqueos');
   salasFijasCol = cliente.db('chat_educativo').collection('salasFijas');
-  await tokensCuentaCol.createIndex({ expira: 1 }, { expireAfterSeconds: 0 }); // Mongo borra los enlaces caducados
-  await tokensCuentaCol.createIndex({ hash: 1 });
-  await cargarBaneados();
-  await cargarSalasFijas();
-  await cargarAvatares();
-  await restaurarRecientesStaff();
+  // Cada paso va por separado: si uno falla, los demas (sobre todo las SALAS FIJAS) se cargan igualmente
+  const paso = async (nombre, fn) => { try { await fn(); } catch (e) { console.error(`Inicio de la base de datos: fallo en "${nombre}":`, e.message); } };
+  await paso('salas fijas', cargarSalasFijas);
+  await paso('indice de enlaces', async () => { await tokensCuentaCol.createIndex({ expira: 1 }, { expireAfterSeconds: 0 }); await tokensCuentaCol.createIndex({ hash: 1 }); }); // Mongo borra los enlaces caducados
+  await paso('bloqueos', cargarBaneados);
+  await paso('fotos de perfil', cargarAvatares);
+  await paso('historial de staff', restaurarRecientesStaff);
+  await resincronizarSalasFijas();
   console.log('Conectado a la base de datos correctamente');
 }
 
@@ -504,6 +506,7 @@ function guardarAjustesSala(sala) {
 }
 
 // ---- Salas fijas: sobreviven a reinicios porque se guardan en la base de datos ----
+let salasFijasCargadas = false;
 async function cargarSalasFijas() {
   if (!salasFijasCol) return;
   try {
@@ -513,12 +516,30 @@ async function cargarSalasFijas() {
       if (!d._id || salas.has(d._id)) return;
       salas.set(d._id, { id: d._id, nombre: d.nombre, icono: d.icono !== undefined ? d.icono : iconoParaNombre(d.nombre), creador: d.creador || 'sistema', imagenes: !!d.imagenes, videos: !!d.videos, usuarios: new Set(), vacioDesde: null, permanente: true });
     });
+    salasFijasCargadas = true;
+    console.log(`Salas fijas cargadas desde la base de datos: ${docs.filter(d => d._id !== 'plaza').length}`);
   } catch (e) { console.log('No se pudieron cargar las salas fijas:', e.message); }
 }
-function guardarSalaFija(sala) {
-  if (!salasFijasCol) return;
-  salasFijasCol.updateOne({ _id: sala.id }, { $set: { nombre: sala.nombre, icono: sala.icono || '', creador: sala.creador, imagenes: !!sala.imagenes, videos: !!sala.videos } }, { upsert: true }).catch(() => {});
+// Si una sala fija no se pudo guardar, se avisa al staff (como mucho cada 10 minutos) en vez de fallar en silencio
+let ultimoAvisoSalasFijas = 0;
+function avisarFalloSalasFijas(motivo) {
+  console.error('Salas fijas:', motivo);
+  if (Date.now() - ultimoAvisoSalasFijas < 10 * 60 * 1000) return;
+  ultimoAvisoSalasFijas = Date.now();
+  avisarAlStaff(`⚠️ Una sala fija no se ha podido guardar en la base de datos (${motivo}). Se reintentará sola cada 5 minutos; mientras tanto, si el servidor se reinicia podría perderse.`);
 }
+function guardarSalaFija(sala) {
+  if (!salasFijasCol) { avisarFalloSalasFijas('la base de datos no está conectada ahora mismo'); return; }
+  salasFijasCol.updateOne({ _id: sala.id }, { $set: { nombre: sala.nombre, icono: sala.icono || '', creador: sala.creador, imagenes: !!sala.imagenes, videos: !!sala.videos } }, { upsert: true })
+    .catch((e) => avisarFalloSalasFijas(e.message));
+}
+// Vuelve a guardar TODAS las salas fijas (por si alguna escritura fallo) y, si al arrancar no se pudieron cargar, lo reintenta
+async function resincronizarSalasFijas() {
+  if (!salasFijasCol) return;
+  if (!salasFijasCargadas) await cargarSalasFijas();
+  salas.forEach((s) => { if (s.permanente && !s.oculta && !s.fija) guardarSalaFija(s); });
+}
+setInterval(() => { resincronizarSalasFijas().catch(() => {}); }, 5 * 60 * 1000).unref();
 function borrarSalaFija(id) {
   if (!salasFijasCol) return;
   salasFijasCol.deleteOne({ _id: id }).catch(() => {});
@@ -595,6 +616,18 @@ function rolesDeSala(sala) {
   sala.usuarios.forEach(id => { const rol = rolDe(id); if (rol !== 'usuario' && usuariosConectados.get(id)) r[usuariosConectados.get(id)] = rol; });
   return r;
 }
+// Estado de cada persona (nick -> 'ausente' | 'ocupado'); quien esta "disponible" no aparece. El equipo en modo "ocupado/a" (respuesta automatica) sale como ocupado.
+function estadoDe(id) {
+  const sk = io.sockets.sockets.get(id);
+  if (!sk || !sk.data) return 'disponible';
+  if (sk.data.ocupado && sk.data.ocupado.hasta > Date.now()) return 'ocupado';
+  return sk.data.estado || 'disponible';
+}
+function estadosDeSala(sala) {
+  const r = {};
+  sala.usuarios.forEach(id => { const e = estadoDe(id); if (e !== 'disponible' && usuariosConectados.get(id)) r[usuariosConectados.get(id)] = e; });
+  return r;
+}
 function rolDeNick(nick) {
   for (const [id, n] of usuariosConectados) if (n === nick) return rolDe(id);
   return 'usuario';
@@ -623,7 +656,7 @@ function abandonarSala(socket, salaId, avisar) {
   if (sala) {
     sala.usuarios.delete(socket.id);
     marcarEstadoVacio(sala);
-    io.emit('usuariosDeSala', { salaId, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala) });
+    io.emit('usuariosDeSala', { salaId, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala), estados: estadosDeSala(sala) });
   }
   if (avisar) socket.emit('salaAbandonada', { salaId });
 }
@@ -645,7 +678,7 @@ function unirStaffATodas(socket) {
     if (sala.oculta || sala.fija) return;
     if (!socket.data.salasUnidas.has(sala.id)) unirseASala(socket, sala, true);
   });
-  salas.forEach(sala => io.emit('usuariosDeSala', { salaId: sala.id, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala) }));
+  salas.forEach(sala => io.emit('usuariosDeSala', { salaId: sala.id, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala), estados: estadosDeSala(sala) }));
 }
 
 // Historial de la sala staff: siempre se conservan como máximo 100 entradas.
@@ -1217,6 +1250,7 @@ io.on('connection', (socket) => {
     socket.data.usuario = null;
     const estabaDentro = !!socket.data.dentro;
     socket.data.dentro = false;
+    socket.data.estado = 'disponible';
     socket.leave('dentro');
 
     const nuevoNick = generarNick();
@@ -1489,7 +1523,7 @@ io.on('connection', (socket) => {
     // El nombre ha cambiado (de invitado a cuenta): se refresca la lista de personas de sus salas
     socket.data.salasUnidas.forEach(id => {
       const sl = salas.get(id);
-      if (sl) io.emit('usuariosDeSala', { salaId: id, usuarios: usuariosDeSala(sl), roles: rolesDeSala(sl) });
+      if (sl) io.emit('usuariosDeSala', { salaId: id, usuarios: usuariosDeSala(sl), roles: rolesDeSala(sl), estados: estadosDeSala(sl) });
     });
   }
 
@@ -1515,7 +1549,7 @@ io.on('connection', (socket) => {
       if (s.id !== socket.id && esModOAdmin(s.id) && s.data.salasUnidas) unirseASala(s, sala, true);
     });
     emitirSalasATodos();
-    io.emit('usuariosDeSala', { salaId: id, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala) });
+    io.emit('usuariosDeSala', { salaId: id, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala), estados: estadosDeSala(sala) });
     const totalAhora = Array.from(salas.values()).filter(x => !x.oculta && !x.fija).length;
     const esLaUltima = totalAhora >= MAX_SALAS;
     rotarNickBot(); // cada sala nueva, el bot cambia de nick
@@ -1566,7 +1600,7 @@ io.on('connection', (socket) => {
     unirseASala(socket, sala, false);
     if (salaId === 'staff') enviarHistorialStaff(socket);
     emitirSalasATodos();
-    io.emit('usuariosDeSala', { salaId, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala) });
+    io.emit('usuariosDeSala', { salaId, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala), estados: estadosDeSala(sala) });
   });
 
   // ---- Salir de sala ----
@@ -1954,6 +1988,19 @@ io.on('connection', (socket) => {
     return entrada ? io.sockets.sockets.get(entrada[0]) : null;
   }
 
+  function difundirEstado(sk) {
+    sk.data.salasUnidas.forEach(id => { const sl = salas.get(id); if (sl && !sl.oculta) io.emit('usuariosDeSala', { salaId: id, usuarios: usuariosDeSala(sl), roles: rolesDeSala(sl), estados: estadosDeSala(sl) }); });
+    const st = salas.get('staff'); if (st && st.usuarios.has(sk.id)) io.to('staff').emit('usuariosDeSala', { salaId: 'staff', usuarios: usuariosDeSala(st), roles: rolesDeSala(st), estados: estadosDeSala(st) });
+  }
+  // ---- Mi estado: disponible / ausente / ocupado ("no molestar": no recibe chats privados nuevos) ----
+  socket.on('cambiarEstado', ({ estado }) => {
+    if (!socket.data.dentro || !['disponible', 'ausente', 'ocupado'].includes(estado) || socket.data.estado === estado) return;
+    if (!recuperacion.permitir('estado:' + socket.id, 30, 60 * 1000)) return;
+    socket.data.estado = estado;
+    difundirEstado(socket);
+    socket.emit('estadoPropio', { estado });
+  });
+
   socket.on('abrirPrivado', ({ nickObjetivo }) => {
     const miNick = usuariosConectados.get(socket.id);
     if (!nickObjetivo || nickObjetivo === miNick) return;
@@ -1964,6 +2011,7 @@ io.on('connection', (socket) => {
     }
     const otro = socketPorNick(nickObjetivo);
     if (!otro) { socket.emit('error_app', 'Ese usuario ya no esta conectado.'); return; }
+    if (otro.data.estado === 'ocupado' && !esModOAdmin(otro.id) && !esModOAdmin(socket.id)) { socket.emit('error_app', `${nickObjetivo} tiene puesto el estado "No molestar" y ahora no acepta chats privados nuevos.`); return; }
     if (socket.data.privados.size >= MAX_PRIVADOS_POR_USUARIO) {
       socket.emit('error_app', `Solo puedes tener ${MAX_PRIVADOS_POR_USUARIO} chats privados a la vez.`);
       return;
@@ -2020,14 +2068,16 @@ io.on('connection', (socket) => {
     clearTimeout(socket.data.ocupadoTimer);
     socket.data.ocupado = { hasta: Date.now() + min * 60 * 1000, frase: frases[idx] };
     socket.data.autoResp = new Set();
-    socket.data.ocupadoTimer = setTimeout(() => { socket.data.ocupado = null; socket.emit('autorespuestaEstado', { ocupado: false }); }, min * 60 * 1000);
+    socket.data.ocupadoTimer = setTimeout(() => { socket.data.ocupado = null; socket.emit('autorespuestaEstado', { ocupado: false }); difundirEstado(socket); }, min * 60 * 1000);
     socket.emit('autorespuestaEstado', { ocupado: true, hasta: socket.data.ocupado.hasta });
+    difundirEstado(socket);
   });
   socket.on('liberarme', () => {
     if (!esModOAdmin(socket.id)) return;
     clearTimeout(socket.data.ocupadoTimer);
     socket.data.ocupado = null;
     socket.emit('autorespuestaEstado', { ocupado: false });
+    difundirEstado(socket);
   });
 
   socket.on('mensajePrivado', ({ canalId, texto }) => {
@@ -2231,7 +2281,7 @@ io.on('connection', (socket) => {
     socket.emit('avisoOk', 'Gracias, tu reporte se ha enviado a los moderadores.');
   });
 
-  socket.on('eliminarSala', ({ salaId }) => {
+  socket.on('eliminarSala', ({ salaId, confirmarFija }) => {
     const sala = salas.get(salaId);
     if (!sala) return;
     if (sala.oculta) return;
@@ -2240,6 +2290,7 @@ io.on('connection', (socket) => {
     const esPriv = esModOAdmin(socket.id);
 
     if (!esPriv && (!esCreador || sala.permanente)) { socket.emit('error_app', 'No puedes cerrar esta sala.'); return; }
+    if (sala.permanente && !confirmarFija) { socket.emit('error_app', 'Esta sala está FIJA. Para eliminarla hay que confirmarlo expresamente.'); return; }
 
     if (!esPriv && esCreador) {
       const hayOtrosDentro = Array.from(sala.usuarios).some(id => id !== socket.id && !esModOAdmin(id));
@@ -2259,7 +2310,7 @@ io.on('connection', (socket) => {
 
   socket.on('pedirUsuariosDeSala', ({ salaId }) => {
     const sala = salas.get(salaId);
-    if (sala) socket.emit('usuariosDeSala', { salaId, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala) });
+    if (sala) socket.emit('usuariosDeSala', { salaId, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala), estados: estadosDeSala(sala) });
   });
 
   // ---- Revisión de imágenes retenidas (solo staff) ----
@@ -2323,7 +2374,7 @@ io.on('connection', (socket) => {
       if (sala.usuarios.has(socket.id)) {
         sala.usuarios.delete(socket.id);
         marcarEstadoVacio(sala);
-        io.emit('usuariosDeSala', { salaId: sala.id, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala) });
+        io.emit('usuariosDeSala', { salaId: sala.id, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala), estados: estadosDeSala(sala) });
       }
     });
     if (adminSocketId === socket.id) adminSocketId = null;
@@ -2386,7 +2437,16 @@ if (process.env.URL_PUBLICA) {
   setInterval(() => { fetch(urlSalud).catch(() => {}); }, 10 * 60 * 1000).unref();
 }
 
-conectarDB().finally(() => {
-  limpiarBloqueosCaducados();
+// Si la base de datos no responde al arrancar, el chat arranca igual y sigue reintentando la conexion (antes no reintentaba nunca)
+async function reintentarDB() {
+  for (let intento = 1; ; intento++) {
+    await new Promise(r => setTimeout(r, Math.min(15000 * intento, 120000)));
+    try { await conectarDB(); limpiarBloqueosCaducados(); console.log('Base de datos conectada tras reintentar'); return; }
+    catch (e) { console.error(`Base de datos aun no disponible (reintento ${intento}):`, e.message); }
+  }
+}
+conectarDB().then(() => true).catch((e) => { console.error('No se pudo conectar con la base de datos al arrancar:', e.message); return false; }).then((ok) => {
+  if (ok) limpiarBloqueosCaducados();
   server.listen(PUERTO, () => console.log(`Chat educativo escuchando en el puerto ${PUERTO}`));
+  if (!ok && process.env.MONGODB_URI) reintentarDB();
 });

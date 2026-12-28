@@ -7,6 +7,12 @@
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#6D4AFF">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="La Plaza">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="stylesheet" href="style.css">
 <script>
   if (localStorage.getItem('tema') === 'oscuro') document.documentElement.setAttribute('data-tema', 'oscuro');
@@ -114,6 +120,15 @@
                 <span class="etiqueta-rol" id="etiquetaRol"></span>
                 <div id="cuentaConectada" class="oculto"><p id="textoConectadoComo"></p></div>
               </div>
+            </div>
+            <button type="button" id="btnInstalar" class="menu-item oculto">📲 Instalar la app en este dispositivo</button>
+            <div class="menu-estado">
+              <label for="selEstado">Mi estado</label>
+              <select id="selEstado" aria-label="Mi estado">
+                <option value="disponible">🟢 Disponible</option>
+                <option value="ausente">🟡 Ausente</option>
+                <option value="ocupado">🔴 No molestar (sin chats privados)</option>
+              </select>
             </div>
             <button type="button" id="btnPanelMod" class="menu-item solo-staff">🛡️ Panel de moderación</button>
             <button type="button" id="btnAdmin" class="menu-item">👑 Acceder como admin</button>

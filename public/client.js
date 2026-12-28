@@ -140,6 +140,8 @@ const usuariosPorSala = {}; // salaId -> array de nicks presentes ahora mismo
 const simboloRol = (rol) => (rol === 'admin' ? '👑' : rol === 'moderador' ? '🛡️' : '');
 const conSimbolo = (rol, nick) => (simboloRol(rol) ? simboloRol(rol) + ' ' : '') + nick;
 const rolesPorSala = {}; // salaId -> { nick: rol } (solo equipo)
+const estadosPorSala = {}; // salaId -> { nick: 'ausente' | 'ocupado' }
+const TEXTO_ESTADO = { disponible: 'Disponible', ausente: 'Ausente', ocupado: 'No molestar' };
 const privados = {}; // canalId -> { conNick, mensajes: [], conectado: true, sinLeer: 0 }
 let privadoActivo = null; // canalId del privado que se ve en el centro (o null si se ve una sala)
 
@@ -671,7 +673,9 @@ function renderListaConectadosSala() {
     const bocadillo = escribiendoAhora
       ? '<span class="bocadillo-escribiendo"><span></span><span></span><span></span></span>'
       : '';
-    div.innerHTML = `<span class="punto-conexion online"></span>${miniAvatarHTML(n)}<span style="color:${colorDeNick(n)}">${simboloRol(priv ? (n === priv.conNick ? priv.conRol : '') : (rolesPorSala[salaActiva] || {})[n])}${simboloRol(priv ? (n === priv.conNick ? priv.conRol : '') : (rolesPorSala[salaActiva] || {})[n]) ? ' ' : ''}${escapar(n)}</span>${bocadillo}`;
+    const est = priv ? 'disponible' : ((estadosPorSala[salaActiva] || {})[n] || 'disponible');
+    div.title = TEXTO_ESTADO[est];
+    div.innerHTML = `<span class="punto-conexion estado-${est}"></span>${miniAvatarHTML(n)}<span style="color:${colorDeNick(n)}">${simboloRol(priv ? (n === priv.conNick ? priv.conRol : '') : (rolesPorSala[salaActiva] || {})[n])}${simboloRol(priv ? (n === priv.conNick ? priv.conRol : '') : (rolesPorSala[salaActiva] || {})[n]) ? ' ' : ''}${escapar(n)}</span>${bocadillo}`;
     if (n !== miNick) {
       div.addEventListener('click', () => socket.emit('abrirPrivado', { nickObjetivo: n }));
     } else {
@@ -736,7 +740,9 @@ function renderListaSalas() {
       btnBorrar.className = 'btn-borrar-sala';
       btnBorrar.title = esPrivilegiado() ? 'Eliminar sala' : 'Cerrar tu sala';
       btnBorrar.addEventListener('click', async () => {
-        if (await confirmar(`¿Cerrar la sala "${s.nombre}"?`, { titulo: 'Cerrar sala', aceptar: 'Cerrar sala', peligro: true })) socket.emit('eliminarSala', { salaId: s.id });
+        const fija = !!s.permanente;
+        const texto = fija ? `La sala "${s.nombre}" está FIJA. Si la eliminas se perderá y habrá que crearla de nuevo desde cero.\n\n¿Seguro que quieres eliminarla definitivamente?` : `¿Cerrar la sala "${s.nombre}"?`;
+        if (await confirmar(texto, { titulo: fija ? '📌 Eliminar una sala fija' : 'Cerrar sala', aceptar: fija ? 'Sí, eliminarla' : 'Cerrar sala', peligro: true })) socket.emit('eliminarSala', { salaId: s.id, confirmarFija: fija });
       });
       herr.appendChild(btnBorrar);
     }
@@ -789,9 +795,10 @@ socket.on('salasActualizadas', (salas) => {
   renderPestañas();
 });
 
-socket.on('usuariosDeSala', ({ salaId, usuarios, roles }) => {
+socket.on('usuariosDeSala', ({ salaId, usuarios, roles, estados }) => {
   usuariosPorSala[salaId] = usuarios;
   rolesPorSala[salaId] = roles || {};
+  estadosPorSala[salaId] = estados || {};
   if (salaVisible(salaId)) renderListaConectadosSala();
   else if (privadoActivo) renderListaConectadosSala();
 });
@@ -2685,3 +2692,60 @@ socket.on('reacciones', ({ salaId, mensajeId, reacciones }) => {
     renderMensajes(alFinal ? undefined : chat.scrollTop);
   }
 });
+
+
+// ================== MI ESTADO (disponible / ausente / no molestar) ==================
+// "Ausente" se pone solo tras 5 minutos sin actividad (o con la pestaña oculta más de 2 minutos) y se quita en cuanto vuelves.
+(function () {
+  const sel = document.getElementById('selEstado');
+  if (!sel) return;
+  let estadoActual = 'disponible';
+  let automatico = false;
+  let ultimaActividad = Date.now();
+  let ocultaDesde = 0;
+  const poner = (estado, auto) => {
+    if (estado === estadoActual && auto === automatico) return;
+    estadoActual = estado; automatico = !!auto; sel.value = estado;
+    if (document.body.dataset.vista === 'chat') socket.emit('cambiarEstado', { estado });
+  };
+  sel.addEventListener('change', () => poner(sel.value, false));
+  const actividad = () => {
+    ultimaActividad = Date.now();
+    if (automatico && estadoActual === 'ausente') poner('disponible', false);
+  };
+  ['mousemove', 'keydown', 'touchstart', 'click', 'scroll'].forEach(ev => window.addEventListener(ev, actividad, { passive: true }));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) ocultaDesde = Date.now();
+    else { ocultaDesde = 0; actividad(); }
+  });
+  setInterval(() => {
+    if (document.body.dataset.vista !== 'chat' || estadoActual !== 'disponible') return;
+    const inactivo = Date.now() - ultimaActividad > 5 * 60 * 1000;
+    const oculto = ocultaDesde && Date.now() - ocultaDesde > 2 * 60 * 1000;
+    if (inactivo || oculto) poner('ausente', true);
+  }, 20 * 1000);
+  // Tras reconectar o cerrar sesion el servidor empieza en "disponible"
+  socket.on('bienvenida', () => { estadoActual = 'disponible'; automatico = false; sel.value = 'disponible'; });
+  socket.on('sesionCerrada', () => { estadoActual = 'disponible'; automatico = false; sel.value = 'disponible'; });
+  socket.on('sesionIniciada', () => { if (estadoActual !== 'disponible') socket.emit('cambiarEstado', { estado: estadoActual }); });
+})();
+
+
+// ================== APP INSTALABLE ==================
+(function () {
+  if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+  const btn = document.getElementById('btnInstalar');
+  if (!btn) return;
+  const instalada = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const esIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  let evento = null;
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); evento = e; if (!instalada()) btn.classList.remove('oculto'); });
+  window.addEventListener('appinstalled', () => { evento = null; btn.classList.add('oculto'); mostrarToast('¡App instalada! La encontrarás en la pantalla de inicio.'); });
+  // En iPhone y iPad no existe el botón automático: se explica cómo hacerlo a mano
+  if (esIOS && !instalada()) btn.classList.remove('oculto');
+  btn.addEventListener('click', async () => {
+    document.getElementById('menuUsuario').classList.add('oculto');
+    if (evento) { evento.prompt(); await evento.userChoice.catch(() => {}); evento = null; btn.classList.add('oculto'); return; }
+    avisar('En iPhone o iPad: abre este chat con Safari, pulsa el botón Compartir (el cuadrado con la flecha hacia arriba) y elige «Añadir a pantalla de inicio».', '📲 Instalar la app');
+  });
+})();
