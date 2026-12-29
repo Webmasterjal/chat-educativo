@@ -2792,3 +2792,54 @@ function conSuma(seguir) {
 socket.on('connect', () => { if (!paseHumano) nuevaSuma(); });
 if (socket.connected) nuevaSuma();
 socket.on('sumaPendiente', () => { paseHumano = ''; cajaSuma.classList.remove('oculto'); nuevaSuma(); mostrarAcceso('Resuelve la suma para entrar.'); });
+
+// ================== FLECHAS: ÚLTIMAS 10 FRASES ==================
+// Arriba: frase anterior. Abajo: la siguiente (o lo que se estaba escribiendo). Nunca se envía sola.
+// Cada privado tiene su propia lista, para que una frase privada no aparezca en una sala.
+const frasesEnviadas = new Map(); // destino -> frases, de la más antigua a la más reciente
+let posFrase = null;              // null = no se está recorriendo la lista
+let destinoFrase = '';
+let borradorFrase = '';
+const destinoActual = () => (privadoActivo ? 'p:' + privadoActivo : 'salas');
+
+formulario.addEventListener('submit', () => {
+  const texto = entrada.value.trim();
+  posFrase = null;
+  if (!texto) return;
+  const lista = (frasesEnviadas.get(destinoActual()) || []).filter(t => t !== texto);
+  lista.push(texto);
+  frasesEnviadas.set(destinoActual(), lista.slice(-10));
+}, true); // antes de que se vacíe la caja
+
+entrada.addEventListener('input', () => { posFrase = null; });
+entrada.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented) return; // la lista de nombres (@) está usando las flechas
+  if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+  const lista = frasesEnviadas.get(destinoActual()) || [];
+  if (destinoFrase !== destinoActual()) { posFrase = null; destinoFrase = destinoActual(); }
+  if (posFrase === null) {
+    if (e.key === 'ArrowDown' || !lista.length) return;
+    borradorFrase = entrada.value;
+    posFrase = lista.length;
+  }
+  e.preventDefault();
+  posFrase = Math.max(0, posFrase + (e.key === 'ArrowUp' ? -1 : 1));
+  if (posFrase >= lista.length) { posFrase = null; entrada.value = borradorFrase; }
+  else entrada.value = lista[posFrase];
+  entrada.setSelectionRange(entrada.value.length, entrada.value.length);
+});
+
+// Botón ↑ para móviles (sin flechas en el teclado): retrocede y, tras la más antigua, vuelve a lo que se escribía
+const btnFrase = document.getElementById('btnFraseAnterior');
+btnFrase.addEventListener('mousedown', (e) => e.preventDefault()); // que no se cierre el teclado
+btnFrase.addEventListener('click', () => {
+  const lista = frasesEnviadas.get(destinoActual()) || [];
+  if (!lista.length) { mostrarToast('Todavía no has enviado ninguna frase aquí.'); return; }
+  if (destinoFrase !== destinoActual()) { posFrase = null; destinoFrase = destinoActual(); }
+  if (posFrase === null) { borradorFrase = entrada.value; posFrase = lista.length; }
+  posFrase -= 1;
+  if (posFrase < 0) { posFrase = null; entrada.value = borradorFrase; }
+  else entrada.value = lista[posFrase];
+  entrada.focus();
+  entrada.setSelectionRange(entrada.value.length, entrada.value.length);
+});

@@ -1371,3 +1371,8 @@ body.es-staff .solo-staff-bloque { display: block; margin-bottom: 18px; padding-
 .menu-estado { padding: 8px 12px 6px; border-bottom: 1px dashed var(--borde); margin-bottom: 4px; }
 .menu-estado label { display: block; font-size: 11.5px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: var(--tinta-suave); margin-bottom: 4px; }
 .menu-estado select { width: 100%; padding: 8px 10px; border-radius: 10px; border: 2px solid var(--borde); background: var(--fondo); color: var(--tinta); font: inherit; font-size: 13.5px; }
+
+/* Botón ↑: solo en pantallas táctiles */
+.btn-frase { display: none; font-weight: 800; font-size: 20px; color: var(--pri); }
+@media (pointer: coarse) { .btn-frase { display: inline-flex; align-items: center; justify-content: center; } }
+@media (max-width: 400px) { .compositor .btn-camara { width: 34px; min-width: 34px; padding: 0; } .compositor #entrada { min-width: 0; } }
