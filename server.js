@@ -19,6 +19,7 @@ function fechaHoraMadrid(fecha) {
 }
 
 const app = express();
+const SECRETO_PASE = require('crypto').randomBytes(32);
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 5 * 1024 * 1024 });
 
@@ -126,6 +127,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.static(path.join(__dirname, 'public')));
+
 app.use(express.json());
 
 // Subida de un archivo (foto, GIF o video) a una sala: el cuerpo es el archivo tal cual. Despues el cliente lo publica por el socket.
@@ -496,10 +498,13 @@ function iconoParaNombre(nombre) {
 const salaPermiteFotos = (sala) => !!sala && (sala.id === 'staff' || !!sala.imagenes);
 // Videos: permiso aparte del de fotos (el staff activa cada cosa por separado). La sala Staff siempre permite las dos.
 const salaPermiteVideos = (sala) => !!sala && (sala.id === 'staff' || !!sala.videos);
+// Modo lento: en una sala con modo lento, cada persona puede escribir un mensaje cada 30 segundos (el staff no)
+const LENTO_MS = 30 * 1000;
+const ultimoLento = new Map(); // "sala|persona" -> momento del ultimo mensaje publicado
 function guardarAjustesSala(sala) {
   if (!salasFijasCol) return;
   if (sala.id === 'plaza') {
-    salasFijasCol.updateOne({ _id: 'plaza' }, { $set: { nombre: sala.nombre, imagenes: !!sala.imagenes, videos: !!sala.videos, soloAjustes: true } }, { upsert: true }).catch(() => {});
+    salasFijasCol.updateOne({ _id: 'plaza' }, { $set: { nombre: sala.nombre, imagenes: !!sala.imagenes, videos: !!sala.videos, lento: !!sala.lento, soloAjustes: true } }, { upsert: true }).catch(() => {});
   } else if (sala.permanente && !sala.oculta) {
     guardarSalaFija(sala);
   }
@@ -512,9 +517,9 @@ async function cargarSalasFijas() {
   try {
     const docs = await salasFijasCol.find({}).toArray();
     docs.forEach(d => {
-      if (d._id === 'plaza') { const pl = salas.get('plaza'); if (pl) { pl.imagenes = !!d.imagenes; pl.videos = !!d.videos; } return; }
+      if (d._id === 'plaza') { const pl = salas.get('plaza'); if (pl) { pl.imagenes = !!d.imagenes; pl.videos = !!d.videos; pl.lento = !!d.lento; } return; }
       if (!d._id || salas.has(d._id)) return;
-      salas.set(d._id, { id: d._id, nombre: d.nombre, icono: d.icono !== undefined ? d.icono : iconoParaNombre(d.nombre), creador: d.creador || 'sistema', imagenes: !!d.imagenes, videos: !!d.videos, usuarios: new Set(), vacioDesde: null, permanente: true });
+      salas.set(d._id, { id: d._id, nombre: d.nombre, icono: d.icono !== undefined ? d.icono : iconoParaNombre(d.nombre), creador: d.creador || 'sistema', imagenes: !!d.imagenes, videos: !!d.videos, lento: !!d.lento, usuarios: new Set(), vacioDesde: null, permanente: true });
     });
     salasFijasCargadas = true;
     console.log(`Salas fijas cargadas desde la base de datos: ${docs.filter(d => d._id !== 'plaza').length}`);
@@ -530,7 +535,7 @@ function avisarFalloSalasFijas(motivo) {
 }
 function guardarSalaFija(sala) {
   if (!salasFijasCol) { avisarFalloSalasFijas('la base de datos no está conectada ahora mismo'); return; }
-  salasFijasCol.updateOne({ _id: sala.id }, { $set: { nombre: sala.nombre, icono: sala.icono || '', creador: sala.creador, imagenes: !!sala.imagenes, videos: !!sala.videos } }, { upsert: true })
+  salasFijasCol.updateOne({ _id: sala.id }, { $set: { nombre: sala.nombre, icono: sala.icono || '', creador: sala.creador, imagenes: !!sala.imagenes, videos: !!sala.videos, lento: !!sala.lento } }, { upsert: true })
     .catch((e) => avisarFalloSalasFijas(e.message));
 }
 // Vuelve a guardar TODAS las salas fijas (por si alguna escritura fallo) y, si al arrancar no se pudieron cargar, lo reintenta
@@ -583,6 +588,7 @@ function listaSalasPara(socketId) {
       puedeFijar: privilegiado && !s.oculta && !s.fija,
       fotos: (privilegiado || dentroDe(s.id)) ? salaPermiteFotos(s) : false,
       videos: (privilegiado || dentroDe(s.id)) ? salaPermiteVideos(s) : false,
+      lento: privilegiado ? !!s.lento : false,
       puedeFotos: privilegiado && !s.oculta
     }));
 }
@@ -1234,7 +1240,31 @@ io.on('connection', (socket) => {
     io.emit('totalConectados', totalDentro());
     return true;
   }
+  // ---- Suma para entrar: frena programas automaticos. El pase sirve para reconectar sin repetirla (12 h, misma IP) ----
+  const firmar = (dato) => require('crypto').createHmac('sha256', SECRETO_PASE).update(dato + '|' + obtenerIP(socket)).digest('hex');
+  socket.on('pedirSuma', (responder) => {
+    if (typeof responder !== 'function') return;
+    const a = 1 + Math.floor(Math.random() * 9), b = 1 + Math.floor(Math.random() * 9);
+    socket.data.suma = a + b;
+    responder({ a, b });
+  });
+  socket.on('resolverSuma', (datos, responder) => {
+    const { respuesta, pase } = datos || {};
+    const [caduca, firma] = String(pase || '').split('.');
+    const paseValido = Number(caduca) > Date.now() && firma === firmar(caduca);
+    if (paseValido || (socket.data.suma && Number(respuesta) === socket.data.suma)) socket.data.humano = true;
+    socket.data.suma = null; // cada suma sirve un solo intento
+    const hasta = Date.now() + 12 * 3600 * 1000;
+    if (typeof responder === 'function') responder(socket.data.humano ? { ok: true, pase: hasta + '.' + firmar(String(hasta)) } : { ok: false });
+  });
+  const exigirSuma = () => {
+    if (socket.data.humano) return false;
+    socket.emit('sumaPendiente');
+    return true;
+  };
+
   socket.on('entrarChat', () => {
+    if (exigirSuma()) return;
     if (marcarDentro()) socket.to('dentro').emit('sistema', { texto: `${usuariosConectados.get(socket.id)} se ha conectado` });
   });
 
@@ -1264,6 +1294,7 @@ io.on('connection', (socket) => {
   socket.on('cerrarSesion', hacerCerrarSesion);
 
   socket.on('registrar', async ({ usuario, contrasena, mayorDeEdad, email }) => {
+    if (exigirSuma()) return;
     if (!usuariosCol) { socket.emit('error_app', 'El registro no esta disponible ahora mismo.'); return; }
     if (!mayorDeEdad) { socket.emit('error_app', 'Debes confirmar que eres mayor de 18 años para registrarte.'); return; }
     const u = String(usuario || '').trim();
@@ -1304,6 +1335,7 @@ io.on('connection', (socket) => {
 
   // ---- Inicio de sesion ----
   socket.on('iniciarSesion', async ({ usuario, contrasena }) => {
+    if (exigirSuma()) return;
     if (!usuariosCol) { socket.emit('error_app', 'El inicio de sesion no esta disponible ahora mismo.'); return; }
     const uClave = String(usuario || '').trim().toLowerCase();
 
@@ -1532,6 +1564,7 @@ io.on('connection', (socket) => {
     if (!socket.data.dentro) return;
     const nombreLimpio = String(nombre || '').trim().slice(0, 30);
     if (!nombreLimpio) return;
+    if (guardian.contieneEnlace(nombreLimpio)) { socket.emit('error_app', '🚫 El nombre de una sala no puede llevar enlaces.'); return; }
     const privilegiado = esModOAdmin(socket.id);
     const salasVisibles = Array.from(salas.values()).filter(s => !s.oculta && !s.fija).length;
     if (salasVisibles >= MAX_SALAS) { socket.emit('error_app', `Ya existen ${MAX_SALAS} salas creadas, el máximo permitido. No se pueden crear más hasta que se elimine alguna.`); return; }
@@ -1570,6 +1603,19 @@ io.on('connection', (socket) => {
     const activo = esVideo ? sala.videos : sala.imagenes;
     const ico = esVideo ? '🎬 Vídeos' : '📷 Fotos';
     [adminSocketId, ...moderadores].filter(Boolean).forEach(id => io.to(id).emit('sistema', { texto: activo ? `${ico} permitidos en "${sala.nombre}"` : `${ico} desactivados en "${sala.nombre}"` }));
+  });
+
+  // ---- Activar o quitar el modo lento de una sala (solo staff) ----
+  socket.on('modoLentoSala', ({ salaId, activar } = {}) => {
+    if (!esModOAdmin(socket.id)) return;
+    const sala = salas.get(salaId);
+    if (!sala || sala.oculta) return;
+    sala.lento = !!activar;
+    guardarAjustesSala(sala);
+    emitirSalasATodos();
+    const texto = sala.lento ? `🐢 Modo lento en "${sala.nombre}": un mensaje cada ${LENTO_MS / 1000} segundos.` : `🐢 Modo lento desactivado en "${sala.nombre}".`;
+    const avisar = new Set([...sala.usuarios, adminSocketId, ...moderadores].filter(Boolean));
+    avisar.forEach(id => io.to(id).emit('sistema', { texto }));
   });
 
   // ---- Fijar / desfijar una sala (solo staff). Una sala fija no se borra aunque quede vacia ----
@@ -1677,7 +1723,23 @@ io.on('connection', (socket) => {
     }
 
     let textoLimpio = String(texto || '').trim().slice(0, 400);
+    // Accion "/me": se quita la orden y el resto pasa por los mismos filtros que cualquier mensaje
+    const esAccion = /^\/me(\s|$)/i.test(textoLimpio);
+    if (esAccion) {
+      textoLimpio = textoLimpio.slice(3).trim();
+      if (!textoLimpio) { socket.emit('error_app', 'Escribe algo después de /me. Por ejemplo: /me saluda a todos'); return; }
+    }
     if (!textoLimpio) return;
+
+    const claveLento = salaId + '|' + claveDePersona(socket);
+    if (sala.lento && !privilegiado) {
+      const falta = LENTO_MS - (Date.now() - (ultimoLento.get(claveLento) || 0));
+      if (falta > 0 && !guardian.analizarMenores(textoLimpio)) {
+        socket.emit('error_app', `🐢 Modo lento: espera ${Math.ceil(falta / 1000)} segundos para volver a escribir.`);
+        socket.emit('modoLento', { salaId, texto: (esAccion ? '/me ' : '') + textoLimpio });
+        return;
+      }
+    }
 
     // Repeticiones (el staff queda fuera de esta norma)
     if (!privilegiado && esRepeticion(socket, textoLimpio)) {
@@ -1701,13 +1763,13 @@ io.on('connection', (socket) => {
 
     // MENORES: tolerancia cero (nombres, edades y palabras). El staff queda fuera de esta vigilancia.
     if (salaId !== 'staff' && !esModOAdmin(socket.id)) {
-      const mn = guardian.analizarMenores(textoLimpio);
+      const mn = guardian.analizarMenores(textoLimpio) || (esAccion ? guardian.analizarMenores(textoLimpio.replace(/^tiene\b/i, 'tengo').replace(/^es\b/i, 'soy')) : null);
       if (mn) { await accionMenores(socket, ip, nick, salaId, mn, textoLimpio); return; }
     }
 
     // No se permiten enlaces a YouTube ni a ninguna plataforma de video (los videos se suben desde el propio dispositivo)
-    if (salaId !== 'staff' && (guardian.contieneEnlaceVideo(textoLimpio) || guardian.enlaceImagenNoPermitido(textoLimpio))) {
-      socket.emit('error_app', '🚫 No se pueden enviar enlaces a vídeos ni a imágenes o archivos de páginas permanentes. Solo se admiten enlaces de imágenes alojadas en páginas temporales (que las borran pasado un tiempo). Si lo tienes en tu dispositivo, puedes subirlo con el botón 📷 (cuando la sala lo permita).');
+    if (salaId !== 'staff' && guardian.contieneEnlace(textoLimpio)) {
+      socket.emit('error_app', '🚫 No se permiten enlaces. Las fotos y vídeos solo se pueden subir desde tu propio dispositivo (cuando estén permitidos).');
       await registrarConducta(socket, ip, nick, salaId, { puntos: 2, motivo: 'Enlaces no permitidos', tipo: 'enlace', publico: false });
       return;
     }
@@ -1735,10 +1797,12 @@ io.on('connection', (socket) => {
 
     const msgId = 'msg_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
     const msg = { salaId, id: msgId, nick, rol: rolDe(socket.id), registrado: !!socket.data.registrado, tipo: 'texto', texto: textoLimpio, hora };
+    if (esAccion) msg.accion = true;
     if (respuesta) msg.respuesta = respuesta;
     recordarMensaje(sala, msg);
+    if (sala.lento) ultimoLento.set(claveLento, Date.now());
     if (salaId === 'staff' && notasStaffCol) {
-      guardarEnHistorialStaff({ tipo: 'texto', msgId, nick, texto: textoLimpio });
+      guardarEnHistorialStaff({ tipo: 'texto', msgId, nick, texto: (esAccion ? '* ' : '') + textoLimpio });
     } else {
       registrarEstadistica(nick);
     }
@@ -2003,7 +2067,12 @@ io.on('connection', (socket) => {
 
   socket.on('abrirPrivado', ({ nickObjetivo }) => {
     const miNick = usuariosConectados.get(socket.id);
-    if (!nickObjetivo || nickObjetivo === miNick) return;
+    if (!nickObjetivo || nickObjetivo === miNick || !socket.data.dentro) return;
+    // Consejo a los invitados (una vez por conexion); no limita nada
+    if (!socket.data.registrado && !socket.data.consejoRegistro) {
+      socket.data.consejoRegistro = true;
+      socket.emit('avisoOk', '💡 Te aconsejamos registrar tu nick (crear una cuenta): así lo conservas. Puedes seguir usando el privado como invitado.');
+    }
     if (socket.data.privados.has(nickObjetivo)) {
       const canalExistente = socket.data.privados.get(nickObjetivo);
       socket.emit('privadoAbierto', { canalId: canalExistente, conNick: nickObjetivo, conRol: rolDeNick(nickObjetivo), iniciaste: true });
@@ -2088,7 +2157,7 @@ io.on('connection', (socket) => {
       const mnp = guardian.analizarMenores(textoLimpio);
       if (mnp) { accionMenores(socket, obtenerIP(socket), usuariosConectados.get(socket.id), null, mnp, textoLimpio); return; }
     }
-    if (guardian.contieneEnlaceVideo(textoLimpio) || guardian.enlaceImagenNoPermitido(textoLimpio)) { socket.emit('error_app', '🚫 No se pueden enviar enlaces a vídeos ni a imágenes o archivos de páginas permanentes. Solo se admiten enlaces de imágenes alojadas en páginas temporales. Si lo tienes en tu dispositivo, puedes subirlo (si los dos habéis activado las fotos y vídeos en este privado).'); return; }
+    if (guardian.contieneEnlace(textoLimpio)) { socket.emit('error_app', '🚫 No se permiten enlaces. Las fotos y vídeos solo se pueden subir desde tu propio dispositivo (cuando estén permitidos).'); return; }
     const lista = textosPrivados.get(canalId) || [];
     lista.push({ nick: usuariosConectados.get(socket.id), texto: textoLimpio });
     if (lista.length > 10) lista.shift();

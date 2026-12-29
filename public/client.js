@@ -635,9 +635,9 @@ function renderMensajes(conservarScrollEn) {
     } else {
       div.className = 'mensaje' + (item.nick === miNick ? ' propio' : '') + ((item.nick !== miNick && contieneMiMencion(item.texto)) ? ' mensaje-mencionado' : '');
       div.innerHTML = `
-        <div class="nick" style="color:${colorDeNick(item.nick)}">${miniAvatarHTML(item.nick, item.registrado)}${simboloRol(item.rol) ? simboloRol(item.rol) + ' ' : ''}${escapar(item.nick)}</div>
+        ${item.accion ? '' : `<div class="nick" style="color:${colorDeNick(item.nick)}">${miniAvatarHTML(item.nick, item.registrado)}${simboloRol(item.rol) ? simboloRol(item.rol) + ' ' : ''}${escapar(item.nick)}</div>`}
         ${citaHTML(item)}
-        <div class="texto">${resaltarMenciones(item.texto)}</div>
+        <div class="texto">${item.accion ? `<em>* <b style="color:${colorDeNick(item.nick)}">${simboloRol(item.rol) ? simboloRol(item.rol) + ' ' : ''}${escapar(item.nick)}</b> ${resaltarMenciones(item.texto)}</em>` : resaltarMenciones(item.texto)}</div>
         <div class="hora">${item.hora}</div>
         ${reaccionesHTML(item)}
       `;
@@ -733,6 +733,8 @@ function renderListaSalas() {
       crearHerr('🎬', !!s.videos, 'btn-fotos-sala', 'Vídeos permitidos: pulsa para quitarlos', 'Pulsa para permitir vídeos en esta sala',
         () => socket.emit('permitirFotos', { salaId: s.id, permitir: !s.videos, tipo: 'videos' }));
     }
+    if (s.puedeFotos) crearHerr('🐢', !!s.lento, 'btn-fotos-sala', 'Modo lento activado: pulsa para quitarlo', 'Pulsa para activar el modo lento (un mensaje cada 30 segundos)',
+      () => socket.emit('modoLentoSala', { salaId: s.id, activar: !s.lento }));
     if (s.puedeCerrar) {
       const btnBorrar = document.createElement('button');
       btnBorrar.type = 'button';
@@ -910,6 +912,10 @@ socket.on('sistema', ({ texto }) => {
   if (esPrivilegiado()) socket.emit('pedirUsuarios');
 });
 
+// Si el modo lento frena un mensaje, se devuelve a la caja para no perderlo
+socket.on('modoLento', ({ salaId, texto }) => {
+  if (salaId === salaActiva && !privadoActual() && !entrada.value) entrada.value = texto;
+});
 socket.on('error_app', (texto) => avisarError(texto));
 
 socket.on('estasBaneado', ({ adminOnline, modsOnline, motivo, hasta, nivel }) => {
@@ -1113,6 +1119,7 @@ formulario.addEventListener('submit', (e) => {
   const priv = privadoActual();
   if (priv) {
     if (!texto || !priv.conectado) return;
+    if (/^\/me(\s|$)/i.test(texto)) { avisar('La acción /me solo funciona en las salas, no en los chats privados.'); return; }
     socket.emit('mensajePrivado', { canalId: privadoActivo, texto });
     entrada.value = '';
     return;
@@ -1203,14 +1210,14 @@ btnRegistrar.addEventListener('click', () => {
   if (contrasena !== document.getElementById('contrasena2Input').value) { avisarAcceso('Las contraseñas no coinciden.'); return; }
   if (contrasena.length < 8) { avisarAcceso('La contraseña debe tener al menos 8 caracteres.'); return; }
   if (correoActivo && !emailInput.value.trim()) { avisarAcceso('Escribe tu correo electrónico: lo necesitarás para recuperar tu contraseña.'); return; }
-  socket.emit('registrar', { usuario, contrasena, mayorDeEdad: true, email: emailInput.value.trim() });
+    conSuma(() => socket.emit('registrar', { usuario, contrasena, mayorDeEdad: true, email: emailInput.value.trim() }));
 });
 
 btnIniciarSesion.addEventListener('click', () => {
   const usuario = usuarioInput.value.trim();
   const contrasena = contrasenaInput.value;
   if (!usuario || !contrasena) { avisarAcceso('Rellena usuario y contraseña.'); return; }
-  socket.emit('iniciarSesion', { usuario, contrasena });
+  conSuma(() => socket.emit('iniciarSesion', { usuario, contrasena }));
 });
 
 document.getElementById('btnCerrarSesion').addEventListener('click', async () => {
@@ -1816,7 +1823,7 @@ const CONDICIONES_MEDIA_PRIV =
   '• Nada se abre solo: cada archivo llega con el botón «Ver» sin pulsar. Quien lo pulsa lo hace bajo su propia responsabilidad.\n' +
   '• Por seguridad, solo se pueden enviar 3 vídeos cada 10 minutos en este chat.\n' +
   '• Cualquiera de los dos puede quitar el permiso cuando quiera.\n' +
-  '• Si alguien denuncia el chat, los archivos de los últimos minutos se conservan 30 minutos para que moderación los revise.';
+  '• Si alguien denuncia el chat, moderación conserva temporalmente una copia de los archivos para revisarlos.';
 const btnMediaPriv = document.getElementById('btnMediaPriv');
 function pintarMediaPriv() {
   const p = privadoActual();
@@ -2079,6 +2086,7 @@ function mostrarChat() {
   document.body.dataset.vista = 'chat';
   document.body.classList.remove('acceso-desde-chat');
   // Hasta este momento el servidor no cuenta a la persona como presente ni avisa a nadie de que ha entrado
+  if (paseHumano) socket.emit('resolverSuma', { pase: paseHumano }, () => {});
   socket.emit('entrarChat');
   // Quien entra al chat aparece directamente en La Plaza (el staff además entra en Staff y en todas las salas: lo hace el servidor)
   if (!esPrivilegiado() && !salasUnidas.has('plaza')) socket.emit('unirseSala', { salaId: 'plaza' });
@@ -2112,7 +2120,7 @@ document.getElementById('verClave').addEventListener('click', (e) => {
   document.getElementById('contrasena2Input').type = mostrar ? 'text' : 'password';
   e.currentTarget.textContent = mostrar ? '🙈' : '👁';
 });
-document.getElementById('btnInvitado').addEventListener('click', mostrarChat);
+document.getElementById('btnInvitado').addEventListener('click', () => conSuma(mostrarChat));
 // Un invitado que ya está dentro puede iniciar sesión o crear cuenta sin salir del chat
 document.getElementById('btnCabLogin').addEventListener('click', () => {
   mostrarAcceso();
@@ -2749,3 +2757,38 @@ socket.on('reacciones', ({ salaId, mensajeId, reacciones }) => {
     avisar('En iPhone o iPad: abre este chat con Safari, pulsa el botón Compartir (el cuadrado con la flecha hacia arriba) y elige «Añadir a pantalla de inicio».', '📲 Instalar la app');
   });
 })();
+
+// ================== AYUDA DE /me ==================
+document.getElementById('btnAyudaMe').addEventListener('click', () => {
+  document.getElementById('menuUsuario').classList.add('oculto');
+  avisar('Sirve para contar lo que estás haciendo. Escribe /me, deja un espacio y añade la acción. Ejemplo: si escribes «/me se va a por un café», en la sala saldrá «* TuNombre se va a por un café». Solo funciona en las salas y tiene las mismas normas que cualquier mensaje.', '💬 Cómo usar /me');
+});
+
+
+// ================== SUMA PARA ENTRAR ==================
+var paseHumano = '';
+const cajaSuma = document.getElementById('cajaSuma');
+const sumaInput = document.getElementById('sumaInput');
+function nuevaSuma() {
+  socket.emit('pedirSuma', ({ a, b }) => {
+    document.getElementById('sumaTexto').textContent = `Para entrar: ¿cuánto es ${a} + ${b}?`;
+    sumaInput.value = '';
+  });
+}
+function conSuma(seguir) {
+  if (paseHumano) {
+    socket.emit('resolverSuma', { pase: paseHumano }, (r) => {
+      if (r.ok) return seguir();
+      paseHumano = ''; cajaSuma.classList.remove('oculto'); nuevaSuma();
+    });
+    return;
+  }
+  if (!sumaInput.value.trim()) { avisarAcceso('Resuelve la suma para entrar.'); sumaInput.focus(); return; }
+  socket.emit('resolverSuma', { respuesta: sumaInput.value.trim() }, (r) => {
+    if (!r.ok) { avisarAcceso('La suma no es correcta. Prueba con esta otra.'); nuevaSuma(); return; }
+    paseHumano = r.pase; cajaSuma.classList.add('oculto'); seguir();
+  });
+}
+socket.on('connect', () => { if (!paseHumano) nuevaSuma(); });
+if (socket.connected) nuevaSuma();
+socket.on('sumaPendiente', () => { paseHumano = ''; cajaSuma.classList.remove('oculto'); nuevaSuma(); mostrarAcceso('Resuelve la suma para entrar.'); });

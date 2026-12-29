@@ -239,31 +239,14 @@ function nombreMenor(usuario) {
   return null;
 }
 
-// ============================================================================================
-// ENLACES A IMAGENES Y ARCHIVOS: solo se permiten los de paginas TEMPORALES (que borran el archivo pasado un tiempo).
-// Para añadir una pagina permitida, ponla en ENLACES_TEMPORALES_OK (solo si se ha comprobado que borra siempre lo que se sube).
-// Los enlaces normales a paginas web (noticias, Wikipedia...) no se tocan.
-// ============================================================================================
-const ENLACES_TEMPORALES_OK = [
-  'litterbox.catbox.moe', 'litter.catbox.moe', // Litterbox: archivos temporales de 1 h, 12 h, 24 h o 72 h (catbox.moe a secas es permanente y NO esta permitido)
-  'uguu.se',                                   // Uguu: los archivos se borran a las 3 horas
-  'imagenes-temporales.com'                    // Imágenes Temporales: servidor temporal de imágenes (indicado por la administración)
-];
-const HOSTS_PERMANENTES = ['imgur.com', 'postimg.cc', 'postimages.org', 'ibb.co', 'imgbb.com', 'flickr.com', 'flic.kr', 'pinterest.com', 'pinterest.es', 'pin.it', 'photobucket.com', 'tinypic.com', 'imgbox.com', 'imageshack.com', 'imageshack.us', 'gyazo.com', 'prnt.sc', 'prntscr.com', 'giphy.com', 'tenor.com', 'discordapp.com', 'discordapp.net', 'tumblr.com', 'fbcdn.net', 'twimg.com', 'redd.it', 'redditmedia.com', 'drive.google.com', 'photos.google.com', 'photos.app.goo.gl', 'dropbox.com', 'onedrive.live.com', '1drv.ms', 'icloud.com', 'imagebam.com', 'imgflip.com', 'telegra.ph', 'catbox.moe', 'pixeldrain.com', 'gofile.io', 'mediafire.com', 'we.tl', 'freeimage.host', 'lensdump.com', 'imgchest.com', 'wikimedia.org', 'unsplash.com', 'pexels.com', 'pixabay.com'];
-const EXT_ARCHIVO = /\.(?:jpe?g|png|gif|webp|bmp|svg|avif|heic|tiff?|mp4|mov|webm|avi|mkv|m4v|mp3|wav|ogg|zip|rar|7z|pdf|apk|exe)(?:$|[?#])/;
-function hostEn(host, lista) { return lista.some(d => host === d || host.endsWith('.' + d)); }
-function enlaceImagenNoPermitido(texto) {
-  let t = String(texto || '').toLowerCase().replace(/[\u200b-\u200f\u2060\ufeff]/g, '');
-  t = t.replace(/\s*[\(\[\{]?\s*(?:dot|punto)\s*[\)\]\}]?\s*/g, '.').replace(/\[\.\]|\(\.\)/g, '.').replace(/\s*\.\s*/g, '.').replace(/\s*\/\s*/g, '/').replace(/hxxp/g, 'http');
-  const re = /(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})(\/[^\s]*)?/g;
-  let m;
-  while ((m = re.exec(t))) {
-    const host = m[1].replace(/^www\./, ''), ruta = m[2] || '';
-    if (hostEn(host, ENLACES_TEMPORALES_OK)) continue;
-    if (hostEn(host, HOSTS_PERMANENTES)) return true;
-    if (EXT_ARCHIVO.test(ruta)) return true;
-  }
-  return false;
+// ---- Enlaces: no se permite ninguno. Los archivos solo se suben desde el dispositivo de cada persona ----
+// Las terminaciones que tambien son palabras (es, de, me...) no cuentan si detras sigue mas texto: "vale.es que..." no es un enlace
+const RE_PROTOCOLO = /(https?|ftp|hxxps?):\/\/|\bwww\.[a-z0-9-]/;
+const RE_DOMINIO = /[a-z0-9ñ-]{2,}\.(com|net|org|info|xyz|online|site|shop|app|dev|io|tv|gg|ly|cc|co|ai|eu|uk|us|fr|ru|sh|gl|mx|cl|uy|ec|link|live|club|top|moe)(?![a-z0-9ñáéíóú])/;
+const RE_DOMINIO_AMBIGUO = /[a-z0-9ñ-]{2,}\.(es|de|me|to|do|it|be|la|ar|pe|pt|st|im|se)(\/|:\d|(?![a-z0-9ñáéíóú])(?!\s*[a-z0-9ñáéíóú¿¡]))/;
+function contieneEnlace(texto) {
+  const t = String(texto || '').toLowerCase().replace(/[\u200b-\u200f\u2060\ufeff]/g, '');
+  return RE_PROTOCOLO.test(t) || /\b(t|wa)\.me\//.test(t) || RE_DOMINIO.test(t) || RE_DOMINIO_AMBIGUO.test(t) || contieneEnlaceVideo(t);
 }
 
-module.exports = { analizar, normalizar, censurar, nombreReservado, contieneEnlaceVideo, enlaceImagenNoPermitido, nombreMenor, analizarMenores, PUNTOS };
+module.exports = { analizar, normalizar, censurar, nombreReservado, contieneEnlaceVideo, contieneEnlace, nombreMenor, analizarMenores, PUNTOS };

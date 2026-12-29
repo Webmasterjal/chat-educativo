@@ -50,7 +50,7 @@ const EMISORAS = [
           <label class="radio-vol"><span aria-hidden="true">🔈</span><input type="range" min="0" max="100" step="1" aria-label="Volumen"><span aria-hidden="true">🔊</span></label>
         </div>
       </div>
-      <p class="radio-nota">Usa datos si estás con el móvil (unos 30 a 45 MB por hora). Suena en todas las salas. Se corta sola en las videollamadas y en los chats privados.</p>`;
+      <p class="radio-nota">Usa datos si estás con el móvil (unos 30 a 45 MB por hora). Suena en salas y privados, solo para ti. Se corta sola en las videollamadas.</p>`;
     document.body.appendChild(panel);
 
     const lista = panel.querySelector('.radio-lista');
@@ -175,10 +175,10 @@ const EMISORAS = [
     else txt.textContent = `${actual.nombre} en pausa`;
   }
 
-  // ---------- Vigilancia: solo en La Plaza y nunca con videollamada ----------
+  // ---------- Vigilancia: en salas y privados, nunca con videollamada ----------
   function enUnaSala() {
     try {
-      return document.body.dataset.vista === 'chat' && !!salaActiva && !privadoActivo;
+      return document.body.dataset.vista === 'chat' && (!!salaActiva || !!privadoActivo);
     } catch (e) { return false; }
   }
   setInterval(() => {
@@ -186,7 +186,7 @@ const EMISORAS = [
     wrap.classList.toggle('oculto', !visible);
     if (!visible) {
       cerrarPanel();
-      if (estado === 'conectando' || estado === 'sonando') detener('📻 Radio en pausa: no suena dentro de un chat privado.');
+      if (estado === 'conectando' || estado === 'sonando') detener();
     }
     if (llamadaOcupada() && (estado === 'conectando' || estado === 'sonando')) detener('📹 Videollamada en marcha: la radio se ha apagado.');
   }, 400);
