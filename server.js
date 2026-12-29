@@ -1063,7 +1063,8 @@ async function registrarConducta(socket, ip, nick, salaId, { puntos, motivo, tip
   }
 
   // ---- amenaza / odio o suma de puntos: bloqueo (el bot actua aunque haya staff conectado, por si esta distraido) ----
-  if (total >= PUNTOS_BLOQUEO || tipo === 'grave') {
+  // Norma estricta: falta de respeto, palabra malsonante o enlace bloquean a la primera (las mayusculas siguen con aviso)
+  if (total >= PUNTOS_BLOQUEO || ['grave', 'insulto', 'groseria', 'hostil', 'enlace'].includes(tipo)) {
     puntosPorPersona.delete(clave);
     calorPorSala.forEach((l, k) => calorPorSala.set(k, l.filter(x => x.clave !== clave))); // quien se bloquea ya no cuenta en la discusion
     await bloquearPorBot(socket, ip, nick, motivo || MOTIVO_BOT, salaId); // avisa al staff y lo deja anotado

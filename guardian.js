@@ -62,7 +62,8 @@ const INSULTO_PALABRAS = ['gilipollas', 'gilipolla', 'imbecil', 'idiota', 'subno
 const INSULTO_FRASES = ['hijo de puta', 'hija de puta', 'hijos de puta', 'tonto de remate', 'tonto del culo', 'tonto del bote', 'vete a la mierda', 'vete a tomar por culo', 'vete a cagar',
   'anda y que te den', 'que te den', 'que te follen', 'chupame la', 'comeme la', 'tu puta madre', 'la puta que te pario', 'me cago en tu', 'me cago en tus'];
 // GROSERÍA: vulgar pero no dirigida a nadie. Se tapa y puntúa poco.
-const GROSERIA_PALABRAS = ['mierda', 'puta', 'puto'];
+const LEVES = ['mierda', 'joder', 'hostia', 'hostias', 'cojones', 'carajo'];
+const GROSERIA_PALABRAS = ['mierda', 'puta', 'puto', 'joder', 'jodete', 'hostia', 'hostias', 'cojones', 'carajo', 'polla', 'pollas', 'verga', 'follar', 'follando', 'tetas', 'tetazas', 'tetitas', 'tetona', 'cipote', 'chocho', 'puton', 'putilla', 'mamada'];
 // SUAVE: solo cuenta como insulto si se dice A ALGUIEN ("eres un payaso"), no en frases normales
 const SUAVE_PALABRAS = ['tonto', 'payaso', 'pesado', 'ridiculo', 'patetico', 'ignorante', 'guarro', 'torpe', 'basura', 'bobo', 'inutil', 'asqueroso', 'sinverguenza', 'mentiroso', 'hipocrita', 'cobarde', 'paleto', 'analfabeto', 'desgraciado', 'miserable', 'lamentable'];
 // HOSTIL: choque directo sin insulto
@@ -105,7 +106,10 @@ function analizar(texto, opciones = {}) {
   t = coincide(R.insulto, norm);
   if (t) return { ...res, tipo: 'insulto', puntos: PUNTOS.insulto, dirigido, retener: false, motivo: 'Insultos y faltas de respeto', termino: t };
 
-  t = coincide(R.groseria, norm);
+  t = coincide(R.groseria, norm) || (/(^|[^a-záéíóúñ])co+ño+s?(?![a-záéíóúñ])/i.test(original) ? 'coño' : ''); // con ñ, para no confundir con "cono"
+  // Exclamaciones sin maldad ("que mierda de dia"): se permiten si no hay otra palabra fuerte ni van a una persona
+  if (t && !/@\S+/.test(original) && !opciones.dirigidoA && !coincide([reglaPalabras(GROSERIA_PALABRAS.filter(p => !LEVES.includes(p)))], norm)
+      && !/(?:^| )(?:eres|ere|sois|vete)(?: \S+){0,3} mierd/.test(norm)) t = '';
   if (t) {
     // "eres una puta" / "vete a la mierda": dicho A alguien es un insulto
     if (/(?:^| )(?:eres|ere|sois|vete)(?: \S+){0,3} (?:put|mierd)/.test(norm))
@@ -213,8 +217,21 @@ function analizarMenores(texto) {
   return null;
 }
 
+// Ampliacion de nombres prohibidos (solo nombres, no mensajes): infancia, juventud, hijos, "viejo verde" y pervertidos.
+// TROZOS se buscan en cualquier parte del nombre. SUELTAS solo como palabra aparte (para no bloquear "Antonino" o "Valverde").
+const NOMBRE_TROZOS = ['madur', 'tetas', 'tetaz', 'tetit', 'teton', 'vagina', 'vulva', 'clitor', 'cojon', 'testicul', 'escroto', 'prepucio', 'ovario', 'pechugon', 'pollon', 'pollaz', 'culazo', 'culito', 'culon', 'hijo', 'hija', 'hijit', 'infan', 'niñez', 'juventud', 'juvenil', 'pequeñ', 'chiquil', 'chiquit', 'chamac', 'carajit', 'chipilin', 'purrete', 'gurisa', 'pebet', 'criatura', 'viej', 'vejet', 'vejestorio', 'pervert', 'pervers', 'pebert', 'depravad', 'degenerad', 'viciosill', 'sugardad'].map(w => colapsar(sinTildes(w)));
+const NOMBRE_SUELTAS = ['pene', 'penes', 'polla', 'pollas', 'verga', 'vergas', 'coño', 'coñito', 'chocho', 'chochito', 'pito', 'picha', 'cipote', 'nabo', 'glande', 'utero', 'pecho', 'pechos', 'pezon', 'pezones', 'teta', 'senos', 'culo', 'culos', 'cria', 'crias', 'crio', 'crios', 'guri', 'guacho', 'guacha', 'patojo', 'patoja', 'chango', 'changa', 'pelado', 'pelada', 'bicho', 'bicha', 'guiro', 'guira', 'pibe', 'piba', 'verde', 'verdes', 'verdon'].map(colapsar);
+function nombreProhibidoExtra(usuario) {
+  const nombre = String(usuario || '');
+  const limpiar = (t) => colapsar(sinTildes(t.toLowerCase()).replace(/[01345$@]/g, (c) => ({ 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', $: 's', '@': 'a' })[c]).replace(/[^a-z]/g, ''));
+  const junto = limpiar(nombre).replace(/ojos?verdes?/g, ''); // "OjosVerdes" si se permite
+  const partes = nombre.replace(/([a-záéíóúñü])([A-ZÁÉÍÓÚÑ])/g, '$1 $2').replace(/ojos?[^a-z]*verdes?/gi, ' ').split(/[^a-zA-ZáéíóúñüÁÉÍÓÚÑÜ]+/).map(limpiar);
+  return NOMBRE_TROZOS.some(t => junto.includes(t)) || [junto, ...partes].some(p => NOMBRE_SUELTAS.includes(p));
+}
+
 // Nombres de cuenta: devuelve null si esta bien, o un motivo interno si no.
 function nombreMenor(usuario) {
+  if (nombreProhibidoExtra(usuario)) return 'palabra';
   const crudo = String(usuario || '');
   const bajo = crudo.toLowerCase();
   // numeros: cualquier numero menor de 18 (09, 15...) o un año de nacimiento que dé menos de 18
