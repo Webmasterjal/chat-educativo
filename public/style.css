@@ -1380,3 +1380,14 @@ body.es-staff .solo-staff-bloque { display: block; margin-bottom: 18px; padding-
 .cuenta-fila { flex-wrap: wrap; }
 .cuenta-acciones { display: flex; gap: 6px; align-items: center; width: 100%; justify-content: flex-end; }
 .cuenta-acciones img { border-radius: 50%; object-fit: cover; }
+
+/* Fotos y vídeos más grandes, y vista ampliada */
+.media-hueco img.imagen-chat, .media-hueco video.video-chat { display: block; width: auto; max-width: min(100%, 520px); max-height: 60vh; object-fit: contain; }
+.media-hueco video.video-chat { width: min(100%, 520px); }
+.media-hueco img.imagen-chat { cursor: zoom-in; }
+.btn-ampliar { margin-top: 6px; padding: 8px 14px; min-height: 40px; border: 1px solid var(--borde); border-radius: 10px; background: transparent; color: inherit; font-weight: 700; cursor: pointer; }
+.visor { position: fixed; inset: 0; z-index: 9999; background: rgba(0,0,0,.93); display: flex; flex-direction: column; box-sizing: border-box; padding: calc(8px + env(safe-area-inset-top, 0px)) 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
+.visor.oculto { display: none; }
+.visor-cerrar { align-self: flex-end; min-height: 44px; padding: 0 18px; border: 0; border-radius: 10px; background: #fff; color: #111; font-weight: 800; cursor: pointer; }
+.visor-caja { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding-top: 8px; }
+.visor-caja img, .visor-caja video { width: 100%; height: 100%; object-fit: contain; }

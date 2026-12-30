@@ -2868,3 +2868,50 @@ listaCuentasEl.addEventListener('click', (e) => {
   socket.emit('gestionarCuenta', { usuario, accion: b.dataset.accion });
   setTimeout(() => socket.emit('pedirCuentas', { busqueda: document.getElementById('cuentasBuscar').value }), 700);
 });
+
+// ================== AMPLIAR FOTOS, GIF Y VÍDEOS ==================
+const visor = document.createElement('div');
+visor.className = 'visor oculto';
+visor.setAttribute('role', 'dialog');
+visor.setAttribute('aria-label', 'Vista ampliada');
+visor.innerHTML = '<button type="button" class="visor-cerrar">✕ Cerrar</button><div class="visor-caja"></div>';
+document.body.appendChild(visor);
+let visorSrc = '';
+function cerrarVisor() {
+  const v = visor.querySelector('video');
+  if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
+  visor.querySelector('.visor-caja').innerHTML = '';
+  visor.classList.add('oculto');
+  visorSrc = '';
+}
+function abrirVisor(original) {
+  visorSrc = original.getAttribute('src');
+  const copia = document.createElement(original.tagName);
+  copia.src = visorSrc;
+  if (original.tagName === 'VIDEO') {
+    copia.controls = true; copia.playsInline = true; copia.setAttribute('playsinline', '');
+    const desde = original.currentTime;
+    original.pause();
+    copia.addEventListener('loadedmetadata', () => { copia.currentTime = desde; copia.play().catch(() => {}); });
+  } else copia.alt = original.alt;
+  visor.querySelector('.visor-caja').appendChild(copia);
+  visor.classList.remove('oculto');
+}
+visor.addEventListener('click', (e) => { if (e.target.tagName !== 'IMG' && e.target.tagName !== 'VIDEO') cerrarVisor(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && visorSrc) cerrarVisor(); });
+// Si el archivo caduca, se oculta o se cambia de sala, la vista ampliada se cierra también
+setInterval(() => {
+  if (visorSrc && !Array.from(chat.querySelectorAll('.media-hueco img, .media-hueco video')).some(el => el.getAttribute('src') === visorSrc)) cerrarVisor();
+}, 500);
+// Se añade el botón a cada archivo que se esté viendo (salas y privados)
+new MutationObserver(() => {
+  chat.querySelectorAll('.media-hueco').forEach(hueco => {
+    const el = hueco.querySelector('img, video');
+    if (!el || hueco.querySelector('.btn-ampliar')) return;
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn-ampliar'; b.textContent = '⛶ Ampliar';
+    b.addEventListener('click', () => abrirVisor(el));
+    if (el.tagName === 'IMG') el.addEventListener('click', () => abrirVisor(el));
+    hueco.appendChild(b);
+  });
+}).observe(chat, { childList: true, subtree: true });
