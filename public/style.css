@@ -1400,3 +1400,7 @@ body.es-staff .solo-staff-bloque { display: block; margin-bottom: 18px; padding-
 .ventana-botones { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 .ventana-botones button:disabled { opacity: .5; }
 .btn-info-sala { background: transparent; border: 0; cursor: pointer; font-size: 16px; }
+
+/* Icono de personas en móvil: más visible */
+#btnMenuGente { background: #ffd23f; color: #24104f; border: 2px solid #24104f; box-shadow: 0 0 0 2px #fff; border-radius: 12px; min-width: 42px; min-height: 42px; align-items: center; justify-content: center; }
+#btnMenuGente svg { display: block; margin: auto; }
