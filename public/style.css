@@ -1404,3 +1404,10 @@ body.es-staff .solo-staff-bloque { display: block; margin-bottom: 18px; padding-
 /* Icono de personas en móvil: más visible */
 #btnMenuGente { background: #ffd23f; color: #24104f; border: 2px solid #24104f; box-shadow: 0 0 0 2px #fff; border-radius: 12px; min-width: 42px; min-height: 42px; align-items: center; justify-content: center; }
 #btnMenuGente svg { display: block; margin: auto; }
+
+/* Barra superior: solo privados. En móvil se mantiene la sala actual (para saber dónde estás y volver) */
+.pestaña-sala { display: none !important; }
+@media (min-width: 861px) { .sin-privados { display: none !important; } }
+@media (max-width: 860px) { .pestaña-sala.actual { display: inline-flex !important; } }
+.item-sala.con-mencion > span:first-child::after { content: ' @'; font-weight: 900; color: #e0245e; }
+#btnMenuSalas.con-mencion { box-shadow: 0 0 0 3px #ffd23f; }

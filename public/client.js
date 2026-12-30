@@ -354,7 +354,7 @@ function renderPestañas() {
     const b = document.createElement('button');
     const color = colorDeSala(id);
     const activa = !privadoActivo && id === salaActiva;
-    b.className = 'pestaña' + (activa ? ' activa' : '');
+    b.className = 'pestaña pestaña-sala' + (id === salaActiva ? ' actual' : '') + (activa ? ' activa' : '');
     b.style.setProperty('--c', color);
     b.textContent = nombreDeSala(id) || '…';
     if (mencionesSinLeer[id] && !activa) {
@@ -386,6 +386,14 @@ function renderPestañas() {
     b.addEventListener('click', () => activarPrivado(canalId));
     pestañasEl.appendChild(b);
   });
+
+  // En ordenador la barra es solo para privados; las menciones de cada sala se marcan en la lista
+  listaSalasEl.querySelectorAll('.item-sala').forEach(d => {
+    d.classList.toggle('activa', !privadoActivo && d.dataset.sala === salaActiva);
+    d.classList.toggle('con-mencion', !!mencionesSinLeer[d.dataset.sala] && (!!privadoActivo || d.dataset.sala !== salaActiva));
+  });
+  document.getElementById('btnMenuSalas').classList.toggle('con-mencion', ids.some(id => mencionesSinLeer[id] && (privadoActivo || id !== salaActiva)));
+  pestañasEl.classList.toggle('sin-privados', !Object.keys(privados).length);
 
   renderBarraPrivado();
   actualizarCompositor();
@@ -714,6 +722,8 @@ function renderListaSalas() {
     const div = document.createElement('div');
     div.className = 'item-sala' + (s.id === salaActiva && !privadoActivo && unido ? ' activa' : '');
     div.style.setProperty('--c', colorDeSala(s.id));
+    div.dataset.sala = s.id;
+    if (mencionesSinLeer[s.id] && s.id !== salaActiva) div.classList.add('con-mencion');
     // Solo La Plaza y Staff llevan icono; el resto de salas, solo su nombre. Las marcas 📌📷🎬 ya no se repiten junto al nombre: el estado se ve en los botones.
     const icono = s.fija ? ICONO_PLAZA + ' ' : (s.id === 'staff' && s.icono ? s.icono + ' ' : '');
     div.innerHTML = `
