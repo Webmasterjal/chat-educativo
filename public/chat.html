@@ -138,6 +138,7 @@
             <button type="button" id="btnAdmin" class="menu-item">👑 Acceder como admin</button>
             <button type="button" id="btnFoto" class="menu-item solo-cuenta">🖼️ Mi foto de perfil</button>
             <button type="button" id="btnSilenciados" class="menu-item">🔇 Personas silenciadas</button>
+            <button type="button" id="btnCambiarNick" class="menu-item">✏️ Cambiar mi nick</button>
             <button type="button" id="btnCambiarClave" class="menu-item solo-cuenta">🔑 Cambiar contraseña</button>
             <button type="button" id="btnCorreo" class="menu-item solo-registrado">📧 Correo de recuperación</button>
             <button type="button" id="btnAyudaMe" class="menu-item">💬 Cómo usar /me</button>
@@ -430,6 +431,13 @@
         <button type="button" id="btnCerrarMod" class="modal-cerrar">✕</button>
       </div>
       <div class="modal-cuerpo">
+        <div id="seccionInfoSala" class="solo-staff-bloque">
+          <p class="panel-admin-subtitulo">ℹ️ Texto de cada sala</p>
+          <select id="infoSala" class="cuentas-buscar"></select>
+          <textarea id="infoTexto" class="cuentas-buscar" rows="5" maxlength="500" placeholder="Para qué es la sala y de qué se puede hablar"></textarea>
+          <button type="button" id="btnGuardarInfo" class="btn btn-primario">Guardar texto</button>
+        </div>
+
         <div id="seccionCuentas" class="solo-staff-bloque">
           <p class="panel-admin-subtitulo">👥 Cuentas registradas <span id="cuentasTotal"></span></p>
           <p class="ayuda">Solo las cuentas registradas (no los invitados), de la más nueva a la más antigua, con la fecha en la que se crearon.</p>

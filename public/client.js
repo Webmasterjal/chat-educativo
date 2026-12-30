@@ -727,6 +727,12 @@ function renderListaSalas() {
     }
     const herr = document.createElement('span');
     herr.className = 'sala-herr';
+    if (s.info) {
+      const bi = document.createElement('button');
+      bi.type = 'button'; bi.className = 'btn-info-sala'; bi.textContent = 'ℹ️'; bi.title = 'Información de la sala';
+      bi.addEventListener('click', (e) => { e.stopPropagation(); mostrarInfoSala(s, false); });
+      herr.appendChild(bi);
+    }
     const crearHerr = (emoji, activa, claseExtra, tituloOn, tituloOff, alPulsar) => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -2915,3 +2921,76 @@ new MutationObserver(() => {
     hueco.appendChild(b);
   });
 }).observe(chat, { childList: true, subtree: true });
+
+// ================== INFORMACIÓN DE SALA Y CAMBIO DE NICK ==================
+function ventana(titulo, contenido, botones) {
+  const v = document.createElement('div');
+  v.className = 'ventana-capa';
+  v.innerHTML = `<div class="ventana-caja" role="dialog" aria-modal="true"><h3>${escapar(titulo)}</h3>${contenido}<div class="ventana-botones"></div></div>`;
+  botones.forEach(([texto, accion]) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn btn-primario'; b.textContent = texto;
+    b.addEventListener('click', () => { if (accion(v) !== false) v.remove(); });
+    v.querySelector('.ventana-botones').appendChild(b);
+  });
+  document.body.appendChild(v);
+  return v;
+}
+let ventanaInfo = null;
+const infoVista = new Set(); // salas cuyo texto ya se ha leído mientras se sigue dentro
+function mostrarInfoSala(sala, alEntrar) {
+  if (ventanaInfo) ventanaInfo.remove();
+  ventanaInfo = ventana('ℹ️ ' + sala.nombre, `<div class="ventana-texto">${escapar(sala.info)}</div>`,
+    [[alEntrar ? 'He leído, entrar' : 'Cerrar', () => { infoVista.add(sala.id); ventanaInfo = null; }]]);
+  ventanaInfo.dataset.sala = sala.id;
+  // El botón se activa al llegar al final del texto (si cabe entero, ya lo está)
+  const caja = ventanaInfo.querySelector('.ventana-texto');
+  const boton = ventanaInfo.querySelector('button');
+  const mirar = () => { if (caja.scrollHeight - caja.scrollTop - caja.clientHeight < 6) boton.disabled = false; };
+  boton.disabled = !!alEntrar;
+  caja.addEventListener('scroll', mirar);
+  mirar();
+}
+setInterval(() => {
+  const dentro = document.body.dataset.vista === 'chat';
+  const unidas = dentro ? idsAMostrarComoPestañas() : [];
+  infoVista.forEach(id => { if (!unidas.includes(id)) infoVista.delete(id); });
+  if (ventanaInfo && (!dentro || !unidas.includes(ventanaInfo.dataset.sala))) { ventanaInfo.remove(); ventanaInfo = null; }
+  if (!dentro || ventanaInfo || !salaActiva || privadoActivo || infoVista.has(salaActiva)) return;
+  const sala = salasDisponibles.find(s => s.id === salaActiva);
+  if (sala && sala.info && unidas.includes(sala.id)) mostrarInfoSala(sala, true);
+}, 300);
+
+// Editor del equipo
+const infoSelect = document.getElementById('infoSala');
+const infoTexto = document.getElementById('infoTexto');
+function rellenarSelectInfo() {
+  const elegida = infoSelect.value || salaActiva;
+  infoSelect.innerHTML = salasDisponibles.filter(s => s.id !== 'staff').map(s => `<option value="${s.id}">${escapar(s.nombre)}</option>`).join('');
+  if (salasDisponibles.some(s => s.id === elegida)) infoSelect.value = elegida;
+}
+const cargarTextoInfo = () => { const s = salasDisponibles.find(x => x.id === infoSelect.value); infoTexto.value = s ? s.info || '' : ''; };
+infoSelect.addEventListener('focus', rellenarSelectInfo);
+infoSelect.addEventListener('change', cargarTextoInfo);
+document.getElementById('seccionInfoSala').addEventListener('mouseenter', () => { if (!infoSelect.options.length) { rellenarSelectInfo(); cargarTextoInfo(); } });
+infoTexto.addEventListener('focus', () => { if (!infoSelect.options.length) { rellenarSelectInfo(); cargarTextoInfo(); } });
+document.getElementById('btnGuardarInfo').addEventListener('click', () => {
+  if (!infoSelect.value) { rellenarSelectInfo(); cargarTextoInfo(); return; }
+  socket.emit('guardarInfoSala', { salaId: infoSelect.value, texto: infoTexto.value });
+});
+
+// Cambio de nick
+document.getElementById('btnCambiarNick').addEventListener('click', () => {
+  document.getElementById('menuUsuario').classList.add('oculto');
+  const conCuenta = !cuentaConectada.classList.contains('oculto');
+  ventana('✏️ Cambiar mi nick', `<input type="text" class="v-nick" maxlength="20" placeholder="Nuevo nick">${conCuenta ? '<input type="password" class="v-clave" placeholder="Tu contraseña"><p class="ayuda">Cambia el nombre de tu cuenta: desde ahora inicia sesión con el nuevo. Solo una vez cada 30 días.</p>' : ''}`, [
+    ['Cambiar', (v) => { const c = v.querySelector('.v-clave'); socket.emit('cambiarNick', { nuevo: v.querySelector('.v-nick').value, contrasena: c ? c.value : '' }); }],
+    ['Cancelar', () => {}]
+  ]);
+});
+socket.on('nickCambiado', ({ nick }) => {
+  miNick = nick;
+  if (!cuentaConectada.classList.contains('oculto')) textoConectadoComo.textContent = `Conectado como ${nick}`;
+  avisar(`Ahora eres ${nick}.`);
+  renderMensajes();
+});

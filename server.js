@@ -504,7 +504,7 @@ const ultimoLento = new Map(); // "sala|persona" -> momento del ultimo mensaje p
 function guardarAjustesSala(sala) {
   if (!salasFijasCol) return;
   if (sala.id === 'plaza') {
-    salasFijasCol.updateOne({ _id: 'plaza' }, { $set: { nombre: sala.nombre, imagenes: !!sala.imagenes, videos: !!sala.videos, lento: !!sala.lento, soloAjustes: true } }, { upsert: true }).catch(() => {});
+    salasFijasCol.updateOne({ _id: 'plaza' }, { $set: { nombre: sala.nombre, imagenes: !!sala.imagenes, videos: !!sala.videos, lento: !!sala.lento, info: sala.info || '', soloAjustes: true } }, { upsert: true }).catch(() => {});
   } else if (sala.permanente && !sala.oculta) {
     guardarSalaFija(sala);
   }
@@ -517,9 +517,9 @@ async function cargarSalasFijas() {
   try {
     const docs = await salasFijasCol.find({}).toArray();
     docs.forEach(d => {
-      if (d._id === 'plaza') { const pl = salas.get('plaza'); if (pl) { pl.imagenes = !!d.imagenes; pl.videos = !!d.videos; pl.lento = !!d.lento; } return; }
+      if (d._id === 'plaza') { const pl = salas.get('plaza'); if (pl) { pl.imagenes = !!d.imagenes; pl.videos = !!d.videos; pl.lento = !!d.lento; pl.info = d.info || ''; } return; }
       if (!d._id || salas.has(d._id)) return;
-      salas.set(d._id, { id: d._id, nombre: d.nombre, icono: d.icono !== undefined ? d.icono : iconoParaNombre(d.nombre), creador: d.creador || 'sistema', imagenes: !!d.imagenes, videos: !!d.videos, lento: !!d.lento, usuarios: new Set(), vacioDesde: null, permanente: true });
+      salas.set(d._id, { id: d._id, nombre: d.nombre, icono: d.icono !== undefined ? d.icono : iconoParaNombre(d.nombre), creador: d.creador || 'sistema', imagenes: !!d.imagenes, videos: !!d.videos, lento: !!d.lento, info: d.info || '', usuarios: new Set(), vacioDesde: null, permanente: true });
     });
     salasFijasCargadas = true;
     console.log(`Salas fijas cargadas desde la base de datos: ${docs.filter(d => d._id !== 'plaza').length}`);
@@ -535,7 +535,7 @@ function avisarFalloSalasFijas(motivo) {
 }
 function guardarSalaFija(sala) {
   if (!salasFijasCol) { avisarFalloSalasFijas('la base de datos no está conectada ahora mismo'); return; }
-  salasFijasCol.updateOne({ _id: sala.id }, { $set: { nombre: sala.nombre, icono: sala.icono || '', creador: sala.creador, imagenes: !!sala.imagenes, videos: !!sala.videos, lento: !!sala.lento } }, { upsert: true })
+  salasFijasCol.updateOne({ _id: sala.id }, { $set: { nombre: sala.nombre, icono: sala.icono || '', creador: sala.creador, imagenes: !!sala.imagenes, videos: !!sala.videos, lento: !!sala.lento, info: sala.info || '' } }, { upsert: true })
     .catch((e) => avisarFalloSalasFijas(e.message));
 }
 // Vuelve a guardar TODAS las salas fijas (por si alguna escritura fallo) y, si al arrancar no se pudieron cargar, lo reintenta
@@ -588,6 +588,7 @@ function listaSalasPara(socketId) {
       puedeFijar: privilegiado && !s.oculta && !s.fija,
       fotos: (privilegiado || dentroDe(s.id)) ? salaPermiteFotos(s) : false,
       videos: (privilegiado || dentroDe(s.id)) ? salaPermiteVideos(s) : false,
+      info: s.info || '',
       lento: privilegiado ? !!s.lento : false,
       puedeFotos: privilegiado && !s.oculta
     }));
@@ -1629,6 +1630,62 @@ io.on('connection', (socket) => {
     const activo = esVideo ? sala.videos : sala.imagenes;
     const ico = esVideo ? '🎬 Vídeos' : '📷 Fotos';
     [adminSocketId, ...moderadores].filter(Boolean).forEach(id => io.to(id).emit('sistema', { texto: activo ? `${ico} permitidos en "${sala.nombre}"` : `${ico} desactivados en "${sala.nombre}"` }));
+  });
+
+  // ---- Texto de informacion de cada sala (lo escribe el equipo) ----
+  socket.on('guardarInfoSala', ({ salaId, texto } = {}) => {
+    if (!esModOAdmin(socket.id)) return;
+    const sala = salas.get(salaId);
+    if (!sala || sala.oculta) return;
+    const limpio = String(texto || '').trim().slice(0, 500);
+    if (guardian.contieneEnlace(limpio)) { socket.emit('error_app', 'El texto de la sala no puede llevar enlaces.'); return; }
+    sala.info = limpio;
+    guardarAjustesSala(sala);
+    emitirSalasATodos();
+    socket.emit('avisoOk', 'Texto de la sala guardado.');
+  });
+
+  // ---- Cambiar de nick sin salir. Invitado: cada 10 min. Cuenta: con contraseña y cada 30 dias ----
+  let cambiandoNick = false;
+  socket.on('cambiarNick', async ({ nuevo, contrasena } = {}) => {
+    const fallo = (t) => socket.emit('error_app', t);
+    if (cambiandoNick || !socket.data.dentro) return;
+    cambiandoNick = true;
+    try {
+      const u = String(nuevo || '').trim();
+      const clave = u.toLowerCase();
+      const anterior = usuariosConectados.get(socket.id);
+      if (!/^[a-zA-Z0-9_.-]{3,20}$/.test(u)) return fallo('El nick debe tener 3-20 caracteres: letras, números, guion, guion bajo o punto, sin espacios.');
+      if (guardian.nombreReservado(u) || guardian.nombreMenor(u)) return fallo('Ese nombre no está permitido por las normas de nombres del chat. Elige otro.');
+      if (socket.data.privados.size) return fallo('Cierra tus chats privados antes de cambiar de nick.');
+      if (Array.from(usuariosConectados.entries()).some(([id, n]) => id !== socket.id && n.toLowerCase() === clave)) return fallo('Ese nick ya lo está usando otra persona.');
+      const claveAnterior = anterior.toLowerCase();
+      if (usuariosCol && clave !== claveAnterior && await usuariosCol.findOne({ usuarioClave: clave })) return fallo('Ese nombre pertenece a una cuenta registrada.');
+      if (socket.data.registrado) {
+        if (!usuariosCol) return fallo('No se puede cambiar el nick ahora mismo.');
+        if (!recuperacion.permitir('nick:' + claveAnterior, 5, 60 * 60 * 1000)) return fallo('Demasiados intentos. Inténtalo más tarde.');
+        const doc = await usuariosCol.findOne({ usuarioClave: claveAnterior });
+        if (!doc || !(await bcrypt.compare(String(contrasena || ''), doc.hash))) return fallo('La contraseña no es correcta.');
+        if (doc.nickCambiado && Date.now() - new Date(doc.nickCambiado).getTime() < 30 * 86400000) return fallo('Solo se puede cambiar el nick una vez cada 30 días.');
+        await usuariosCol.updateOne({ usuarioClave: claveAnterior }, { $set: { usuario: u, usuarioClave: clave, nickCambiado: new Date() } });
+        if (tokensCuentaCol) await tokensCuentaCol.deleteMany({ usuarioClave: claveAnterior });
+        const foto = avataresCache.get(claveAnterior);
+        if (foto) { avataresCache.delete(claveAnterior); avataresCache.set(clave, foto); io.emit('avatar', { clave: claveAnterior, v: null }); io.emit('avatar', { clave, v: foto.v }); }
+        salas.forEach(sl => { if (sl.creadorId === 'u:' + claveAnterior) { sl.creadorId = 'u:' + clave; sl.creador = u; if (sl.permanente) guardarAjustesSala(sl); } });
+        socket.data.usuario = u;
+      } else {
+        if (Date.now() - (socket.data.nickCambiado || 0) < 10 * 60 * 1000) return fallo('Espera 10 minutos entre un cambio de nick y otro.');
+        socket.data.nickCambiado = Date.now();
+      }
+      usuariosConectados.set(socket.id, u);
+      socket.emit('nickCambiado', { nick: u });
+      io.to('dentro').emit('sistema', { texto: `${anterior} ahora es ${u}` });
+      difundirEstado(socket);
+      emitirSalasATodos();
+    } catch (e) {
+      console.log('Error al cambiar de nick:', e.message);
+      fallo('No se ha podido cambiar el nick.');
+    } finally { cambiandoNick = false; }
   });
 
   // ---- Activar o quitar el modo lento de una sala (solo staff) ----
