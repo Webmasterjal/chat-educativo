@@ -1306,7 +1306,7 @@ io.on('connection', (socket) => {
       return;
     }
     if (guardian.nombreReservado(u)) { socket.emit('error_app', 'Ese nombre no está disponible: los nombres que se parecen a moderador, administrador, staff o similares están reservados. Elige otro.'); return; }
-    if (guardian.nombreMenor(u)) { socket.emit('error_app', 'Ese nombre no está permitido. Este chat es solo para mayores de 18 años: no se aceptan nombres con números menores de 18, años de nacimiento recientes ni palabras que sugieran un menor. Elige otro nombre.'); return; }
+    if (guardian.nombreMenor(u)) { socket.emit('error_app', 'Ese nombre no está permitido: no se aceptan nombres que sugieran un menor, ni insultos, palabras malsonantes o de contenido sexual, ni referencias a fotos o vídeos. Elige otro.'); return; }
     const errorContrasena = recuperacion.validarContrasena(p, uClave);
     if (errorContrasena) { socket.emit('error_app', errorContrasena); return; }
     let correo = null;
@@ -1442,6 +1442,31 @@ io.on('connection', (socket) => {
     socket.emit('cuentaEliminada');
   });
 
+  // ---- Equipo: avisar o retirar una foto de perfil, y (solo admin) eliminar una cuenta ----
+  const conectadoPorCuenta = (clave) => Array.from(io.sockets.sockets.values()).filter(s => s.data.registrado && String(s.data.usuario || '').toLowerCase() === clave);
+  socket.on('gestionarCuenta', async ({ usuario, accion } = {}) => {
+    if (!esModOAdmin(socket.id) || !usuariosCol) return;
+    const clave = String(usuario || '').toLowerCase();
+    const doc = await usuariosCol.findOne({ usuarioClave: clave });
+    if (!doc || doc.rol === 'admin') { socket.emit('error_app', 'No se puede actuar sobre esa cuenta.'); return; }
+    if (accion === 'avisar') {
+      const destinos = conectadoPorCuenta(clave);
+      destinos.forEach(s => s.emit('error_app', '⚠️ Tu foto de perfil no cumple las normas. Cámbiala desde el menú de tu nombre o se retirará.'));
+      socket.emit('avisoOk', destinos.length ? 'Aviso enviado.' : 'Esa persona no está conectada: el aviso no le ha llegado.');
+    } else if (accion === 'quitarFoto') {
+      await usuariosCol.updateOne({ usuarioClave: clave }, { $unset: { avatar: '', avatarPendiente: '' }, $set: { avatarRechazada: 'Se ha retirado tu foto porque no cumple las normas del chat.' } });
+      if (avataresCache.delete(clave)) io.emit('avatar', { clave, v: null });
+      socket.emit('avisoOk', 'Foto retirada.');
+    } else if (accion === 'eliminar') {
+      if (socket.id !== adminSocketId) { socket.emit('error_app', 'Solo el administrador puede eliminar cuentas.'); return; }
+      await usuariosCol.deleteOne({ usuarioClave: clave });
+      if (avataresCache.delete(clave)) io.emit('avatar', { clave, v: null });
+      if (tokensCuentaCol) await tokensCuentaCol.deleteMany({ usuarioClave: clave });
+      conectadoPorCuenta(clave).forEach(s => { s.emit('cuentaEliminada'); setTimeout(() => s.disconnect(true), 500); });
+      socket.emit('avisoOk', `Cuenta "${doc.usuario}" eliminada.`);
+    }
+  });
+
   // ---- Foto de perfil: la sube la persona y NO se ve hasta que la aprueba el administrador ----
   socket.on('subirAvatar', async ({ dataUrl }) => {
     if (!usuariosCol || !socket.data.registrado || !socket.data.usuario) { socket.emit('error_app', 'Para poner una foto necesitas una cuenta (los invitados no pueden).'); return; }
@@ -1470,13 +1495,13 @@ io.on('connection', (socket) => {
   });
 
   socket.on('pedirAvataresPendientes', async () => {
-    if (socket.id !== adminSocketId || !usuariosCol) return;
+    if (!esModOAdmin(socket.id) || !usuariosCol) return;
     const docs = await usuariosCol.find({ avatarPendiente: { $exists: true } }).sort({ _id: 1 }).limit(30).toArray();
     socket.emit('avataresPendientes', docs.map(d => ({ usuario: d.usuario, data: d.avatarPendiente.data, fecha: d.avatarPendiente.fecha })));
   });
 
   socket.on('resolverAvatar', async ({ usuario, aprobar }) => {
-    if (socket.id !== adminSocketId || !usuariosCol) return;
+    if (!esModOAdmin(socket.id) || !usuariosCol) return;
     const uClave = String(usuario || '').toLowerCase();
     const doc = await usuariosCol.findOne({ usuarioClave: uClave });
     if (!doc || !doc.avatarPendiente) { socket.emit('error_app', 'Esa foto ya no está pendiente.'); return; }
@@ -1649,6 +1674,17 @@ io.on('connection', (socket) => {
     emitirSalasATodos();
     io.emit('usuariosDeSala', { salaId, usuarios: usuariosDeSala(sala), roles: rolesDeSala(sala), estados: estadosDeSala(sala) });
   });
+
+  // ---- Saludo al entrar en una sala (se registra despues de 'unirseSala', asi que ya se sabe si entro) ----
+  socket.on('unirseSala', ({ salaId } = {}) => {
+    const sala = salas.get(salaId);
+    if (!sala || salaId === 'staff' || !sala.usuarios.has(socket.id)) return;
+    socket.data.saludadas = socket.data.saludadas || new Set();
+    if (socket.data.saludadas.has(salaId)) return;
+    socket.data.saludadas.add(salaId);
+    socket.emit('saludoSala', { salaId, texto: `👋 ¡Te damos la bienvenida a «${sala.nombre}»! Disfruta de la charla y trata a los demás con respeto. ✨` });
+  });
+
 
   // ---- Salir de sala ----
   socket.on('salirSala', ({ salaId }) => {
@@ -1856,7 +1892,7 @@ io.on('connection', (socket) => {
       return;
     }
     if (guardian.nombreReservado(u)) { socket.emit('error_app', 'Ese nombre está reservado: nadie puede usar nombres que se parezcan a moderador, administrador o staff (el equipo se reconoce por su símbolo).'); return; }
-    if (guardian.nombreMenor(u)) { socket.emit('error_app', 'Ese nombre no está permitido: no se aceptan nombres con números menores de 18, años de nacimiento recientes ni palabras que sugieran un menor.'); return; }
+    if (guardian.nombreMenor(u)) { socket.emit('error_app', 'Ese nombre no está permitido por las normas de nombres del chat. Elige otro.'); return; }
     { const e = recuperacion.validarContrasena(p, null); if (e) { socket.emit('error_app', e); return; } }
     try {
       const hash = await bcrypt.hash(p, 10);
@@ -2418,7 +2454,7 @@ io.on('connection', (socket) => {
     try {
       const docs = await usuariosCol.find({}, { projection: { usuario: 1, creado: 1, rol: 1 } }).toArray();
       const q = String(busqueda || '').trim().toLowerCase().slice(0, 30);
-      const todas = docs.map(d => ({ usuario: d.usuario, creado: d.creado ? new Date(d.creado).toISOString() : null, rol: d.rol || 'usuario', revisar: !!guardian.nombreMenor(d.usuario) }))
+      const todas = docs.map(d => ({ usuario: d.usuario, creado: d.creado ? new Date(d.creado).toISOString() : null, rol: d.rol || 'usuario', foto: avataresCache.has(String(d.usuario).toLowerCase()), revisar: !!guardian.nombreMenor(d.usuario) }))
         .sort((a, b) => (b.creado || '').localeCompare(a.creado || ''));
       const filtradas = q ? todas.filter(c => String(c.usuario).toLowerCase().includes(q)) : todas;
       socket.emit('listaCuentas', { total: todas.length, mostradas: Math.min(filtradas.length, 300), cuentas: filtradas.slice(0, 300) });

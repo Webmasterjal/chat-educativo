@@ -1376,3 +1376,7 @@ body.es-staff .solo-staff-bloque { display: block; margin-bottom: 18px; padding-
 .btn-frase { display: none; font-weight: 800; font-size: 20px; color: var(--pri); }
 @media (pointer: coarse) { .btn-frase { display: inline-flex; align-items: center; justify-content: center; } }
 @media (max-width: 400px) { .compositor .btn-camara { width: 34px; min-width: 34px; padding: 0; } .compositor #entrada { min-width: 0; } }
+
+.cuenta-fila { flex-wrap: wrap; }
+.cuenta-acciones { display: flex; gap: 6px; align-items: center; width: 100%; justify-content: flex-end; }
+.cuenta-acciones img { border-radius: 50%; object-fit: cover; }

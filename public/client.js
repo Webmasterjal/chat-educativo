@@ -171,6 +171,18 @@ function reproducirSonidoAviso() {
   } catch (e) { /* el navegador puede bloquear audio sin interaccion previa */ }
 }
 
+// Te han nombrado: doble pitido y, si no estás mirando la pestaña, "🔔 (n)" en su título
+let vecesNombrado = 0;
+function avisarNombrado() {
+  reproducirSonidoAviso();
+  setTimeout(reproducirSonidoAviso, 220);
+  if (!document.hidden && document.hasFocus()) return;
+  vecesNombrado++;
+  detenerParpadeoTitulo(true);
+  document.title = `🔔 (${vecesNombrado}) Te han nombrado`;
+}
+window.addEventListener('focus', () => { vecesNombrado = 0; document.title = tituloOriginal; });
+
 function iniciarParpadeoTitulo() {
   if (parpadeoInterval) return;
   let mostrandoAviso = false;
@@ -879,7 +891,7 @@ socket.on('mensajeSala', (msg) => {
     }, 5 * 60 * 1000);
   }
   if (msg.nick !== miNick && ((msg.tipo === 'texto' && contieneMiMencion(msg.texto)) || (msg.respuesta && msg.respuesta.nick === miNick))) {
-    avisarMensajePrivadoNuevo();
+    avisarNombrado();
     if (!salaVisible(msg.salaId)) { mencionesSinLeer[msg.salaId] = true; renderPestañas(); }
   }
   if (salaVisible(msg.salaId)) {
@@ -907,6 +919,10 @@ socket.on('salaEliminada', ({ salaId }) => {
   renderPestañas();
 });
 
+socket.on('saludoSala', ({ salaId, texto }) => {
+  (mensajesPorSala[salaId] = mensajesPorSala[salaId] || []).push({ tipo: 'sistema', texto });
+  if (salaId === salaActiva) renderMensajes();
+});
 socket.on('sistema', ({ texto }) => {
   agregarSistemaGlobal(texto);
   if (esPrivilegiado()) socket.emit('pedirUsuarios');
@@ -2226,7 +2242,7 @@ const fechaCuenta = (iso) => iso ? new Date(iso).toLocaleDateString('es-ES', { d
 socket.on('listaCuentas', ({ total, mostradas, cuentas }) => {
   document.getElementById('cuentasTotal').textContent = `(${total})`;
   listaCuentasEl.innerHTML = cuentas.length
-    ? cuentas.map(c => `<div class="cuenta-fila"><span class="cuenta-nombre">${c.rol === 'admin' ? '👑 ' : c.rol === 'moderador' ? '🛡️ ' : ''}${c.revisar ? '<span title="El nombre podría sugerir un menor: revisar">⚠️</span> ' : ''}${escapar(c.usuario)}</span><span class="cuenta-fecha">${fechaCuenta(c.creado)}</span></div>`).join('') + (total > mostradas && !document.getElementById('cuentasBuscar').value ? `<p class="ayuda">Se muestran las ${mostradas} más recientes. Usa el buscador para encontrar otras.</p>` : '')
+    ? cuentas.map(c => `<div class="cuenta-fila"><span class="cuenta-nombre">${c.rol === 'admin' ? '👑 ' : c.rol === 'moderador' ? '🛡️ ' : ''}${c.revisar ? '<span title="El nombre podría sugerir un menor: revisar">⚠️</span> ' : ''}${escapar(c.usuario)}</span><span class="cuenta-fecha">${fechaCuenta(c.creado)}</span>${c.rol === 'admin' ? '' : `<span class="cuenta-acciones" data-usuario="${escapar(c.usuario)}">${c.foto ? `<img src="${urlAvatar(c.usuario) || ''}" alt="Foto" width="28" height="28"><button type="button" data-accion="avisar">Avisar</button><button type="button" data-accion="quitarFoto">Quitar foto</button>` : ''}${miRol === 'admin' ? '<button type="button" data-accion="eliminar">Eliminar</button>' : ''}</span>`}</div>`).join('') + (total > mostradas && !document.getElementById('cuentasBuscar').value ? `<p class="ayuda">Se muestran las ${mostradas} más recientes. Usa el buscador para encontrar otras.</p>` : '')
     : '<p class="ayuda">No hay cuentas que coincidan.</p>';
 });
 let cuentasTemporizador = null;
@@ -2242,14 +2258,14 @@ document.getElementById('btnPanelMod').addEventListener('click', () => {
   socket.emit('pedirUsuarios');
   socket.emit('pedirEquipo');
   socket.emit('pedirImagenes');
-  if (miRol === 'admin') socket.emit('pedirAvataresPendientes');
+  if (esPrivilegiado()) socket.emit('pedirAvataresPendientes');
   clearInterval(intervaloEquipo);
   // Mientras el panel está abierto, la lista se refresca sola cada pocos segundos
   intervaloEquipo = setInterval(() => {
     if (modalMod.classList.contains('oculto')) { clearInterval(intervaloEquipo); return; }
     socket.emit('pedirEquipo');
     socket.emit('pedirImagenes');
-    if (miRol === 'admin') socket.emit('pedirAvataresPendientes');
+    if (esPrivilegiado()) socket.emit('pedirAvataresPendientes');
   }, 8000);
 });
 
@@ -2842,4 +2858,13 @@ btnFrase.addEventListener('click', () => {
   else entrada.value = lista[posFrase];
   entrada.focus();
   entrada.setSelectionRange(entrada.value.length, entrada.value.length);
+});
+
+listaCuentasEl.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-accion]');
+  if (!b) return;
+  const usuario = b.parentElement.dataset.usuario;
+  if (b.dataset.accion === 'eliminar' && !confirm(`¿Eliminar la cuenta «${usuario}»? No se puede deshacer.`)) return;
+  socket.emit('gestionarCuenta', { usuario, accion: b.dataset.accion });
+  setTimeout(() => socket.emit('pedirCuentas', { busqueda: document.getElementById('cuentasBuscar').value }), 700);
 });
