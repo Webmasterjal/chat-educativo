@@ -783,7 +783,7 @@ function renderListaSalas() {
     btn.className = 'btn-entrar-sala';
     if (unido) {
       btn.textContent = 'Salir';
-      btn.addEventListener('click', () => socket.emit('salirSala', { salaId: s.id }));
+      btn.addEventListener('click', () => { socket.emit('salirSala', { salaId: s.id }); if (s.id !== 'staff') delete mensajesPorSala[s.id]; }); // al volver, vacía
     } else {
       btn.textContent = 'Entrar';
       btn.addEventListener('click', () => socket.emit('unirseSala', { salaId: s.id }));
@@ -890,6 +890,12 @@ socket.on('mensajeSala', (msg) => {
   msg._seq = ++secuenciaMsgs;
   if (msg.nick !== miNick && msg.tipo !== 'sistema' && !enVista(msg.salaId)) marcarNoLeido(msg.salaId, msg._seq);
   mensajesPorSala[msg.salaId].push(msg);
+  // Mientras se está dentro se pueden repasar los últimos 30 mensajes (Staff conserva su historial)
+  if (msg.salaId !== 'staff') {
+    const lista = mensajesPorSala[msg.salaId];
+    let sobran = lista.filter(m => m.tipo !== 'sistema').length - 30;
+    while (sobran > 0 || lista.length > 60) { if (lista.shift().tipo !== 'sistema') sobran--; }
+  }
   if (escribiendoPorSala[msg.salaId]) escribiendoPorSala[msg.salaId].delete(msg.nick);
   if (msg.tipo === 'imagen' || msg.tipo === 'gif') {
     setTimeout(() => {

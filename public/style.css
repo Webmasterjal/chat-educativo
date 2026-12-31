@@ -1411,3 +1411,7 @@ body.es-staff .solo-staff-bloque { display: block; margin-bottom: 18px; padding-
 @media (max-width: 860px) { .pestaña-sala.actual { display: inline-flex !important; } }
 .item-sala.con-mencion > span:first-child::after { content: ' @'; font-weight: 900; color: #e0245e; }
 #btnMenuSalas.con-mencion { box-shadow: 0 0 0 3px #ffd23f; }
+
+/* Móvil: aire alrededor del botón de personas */
+@media (max-width: 860px) { #btnMenuGente { margin: 0 8px; box-shadow: none; min-width: 40px; min-height: 40px; } }
+@media (max-width: 380px) { #btnMenuGente { margin: 0 5px; min-width: 36px; min-height: 36px; } }

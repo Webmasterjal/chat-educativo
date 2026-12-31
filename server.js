@@ -652,7 +652,7 @@ function unirseASala(socket, sala, auto) {
   // Quien entra en una sala (menos Staff) ve los ultimos 50 mensajes de texto
   if (!yaEstaba && sala.id !== 'staff') {
     const h = historialDeSala(sala);
-    if (h.length) socket.emit('historialSala', { salaId: sala.id, mensajes: h });
+    // Al entrar la sala sale vacia: no se envian mensajes anteriores (solo Staff conserva su historial)
   }
 }
 
